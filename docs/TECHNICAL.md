@@ -1,0 +1,418 @@
+# PaperTok 技术文档
+
+> 本文档记录 PaperTok（arXiv 论文速览桌面应用）的架构、数据模型、接口、核心机制（推荐 / 缓存 / 池化预取 / 下载）的设计与实现细节、测试结论与后续路线。使用方式见同级 `README.md`。
+
+## 1. 技术栈与选型
+
+| 层 | 技术 | 选型说明 |
+|---|---|---|
+| 桌面壳 | Electron 45（主进程 Node + preload + contextIsolation） | 对齐 Codex 桌面端技术栈；零原生模块编译 |
+| 主进程服务层 | `electron/core.js`（ESM，仅用 Node 标准库 + `fast-xml-parser` + `undici`） | 所有网络/存储/下载/推荐/缓存都在主进程，渲染进程不接触 Node |
+| 界面 | React 19 + TypeScript + Vite 8（`src/`），单页五页签（发现 / 探索 / 检索 / 收藏 / 下载） | 类型化 IPC 调用层 `src/api.ts` |
+| 存储 | 本地 JSON（`store.json` + `cache/*.json` + `catalog.json`），原子写（tmp + rename） | 避免 `better-sqlite3` 的 Electron ABI 编译问题 |
+| 预览/调试 | `server.js` 提供静态 `dist/` + `POST /api/core` | 与 Electron 共用 `core.dispatch`；无桌面壳时可跑同一套前端 |
+| 网络 | `export.arxiv.org` 官方 API（Atom XML）、`arxiv.org/pdf` 下载；`paperswithcode.co/api/v1` 第二抓取渠道与目录同步；代理环境变量存在时用 `undici` 自带 fetch + ProxyAgent | 见 §5 |
+
+数据目录：Electron 与预览版统一为项目下 `arxiv_desktop\data\`（Electron 可用环境变量 `PAPERTOK_DATA` 覆盖）。
+
+```
+arxiv_desktop/
+├─ electron/
+│  ├─ core.js        # 调度/检索/信息流/收藏/下载/设置/统一 dispatch
+│  ├─ recommend.js   # 个性化推荐（概念词表、画像、PMI 图、七维打分、MMR、理由）
+│  ├─ cache.js       # 两级缓存（L1 内存 + L2 磁盘，TTL/SWR/single-flight/LRU；putRefs/pinned）
+│  ├─ pwc.js         # PwC 数据源（趋势/详情获取、归一化与合并规则、串行限速队列、pwcApiGet）
+│  ├─ catalog.js     # PwC 目录快照（方法/任务/任务分区/会议/趋势 分页同步、data/catalog.json 读写）
+│  ├─ main.js        # Electron 主进程：窗口、ipcMain('core')、pick-directory、标题栏主题
+│  └─ preload.cjs    # contextBridge：papertok.invoke / papertok.pickDirectory
+├─ src/              # React 界面（pages: Feed/Explore/Search/Library；components: PaperDetail/DownloadTray）
+├─ scripts/          # net-diag.mjs 分层网络诊断（npm run diag:net）
+├─ server.js         # 本地预览服务器（静态 dist + /api/core）
+├─ dist/             # Vite 构建产物
+└─ data/             # 运行时数据（store.json、catalog.json、cache/、pdfs/）
+```
+
+### 1.1 视觉设计（frontend-design：浅色 / 深色双主题）
+
+- **概念**：「文献卡片盒 / Risograph 索引卡」——冷灰绿纸面 + 墨色文字 + 墨蓝主色 + 朱柿/苔绿少量强调；论文标题用衬线（Source Serif 4 / Noto Serif SC → Georgia/SimSun 回退），界面用无衬线（Bahnschrift / Segoe UI / 微软雅黑）。2px 小圆角；硬投影只保留在主卡片（`--shadow-card: 8px 8px 0`）与「下一条」/主按钮（`--shadow-ink`）；无毛玻璃、无渐变装饰、无 emoji。纸张底色上用 `--bg-glow-a / --bg-glow-b` 叠加极淡的钴蓝（右上）与朱柿（左下）角落晕染，避免大面积平涂单调。品牌标记 `.brand .dot` 改为双色书签条（钴蓝 + 底部朱柿）。
+- **信息层次与留白（v0.6 精修）**：页面左右 28px / 顶部 28px 留白；工具栏（`.feed-opts`、`.dl-summary`）收敛为 `1px solid var(--rule-soft)` 的浅底横条，替代多条通栏横线；`.meta-grid.compact`（发现详情 / 检索结果 / 收藏卡片共用）改为无边框浅色条；`.tldr` 改为 `rule` 细边 + 软底色，标签去描边改三色 wash 色块；`.paper-card` 内边距 26/32px，操作行以 `rule-soft` 细线与上方分隔，`不感兴趣` 退到右侧弱化；空态 / 骨架改为 `rule` 虚线浅底。
+- **组件节奏统一**：控件高度基准化——小按钮 28px、普通按钮 32px、工具栏 select 28px、检索栏 select/按钮 34px、收藏夹输入 30px、收藏卡片下拉 28px；禁用主按钮改为浅灰底 + 弱文字（不再出现半透明蓝块）；交互 hover 统一为描边变墨色 + 轻投影，仅主操作保留品牌硬投影。
+- **探索页**：`Top Domain / Trending Domain` 子标题改为墨色小标题 + 钴蓝/朱柿方块标记（不再全大写蓝色）；历史 `近30天 N` 橙色药丸改为朱柿纯文字，论文数改为中性纯文字；`Method Library / Task Library` 卡片重构为「标题（衬线无）/ 简介 2 行 / 底部数据行」，趋势分、论文数、年份放到底部弱化展示，减少每张卡片右上角的重复色块；会议年份改为中性数字；领域 / 研究者 / 顶会 chips 统一 `rule` 描边 + hover 墨色填充，去除逐 chip 的位移硬投影。
+- **浅色主题**（`:root`）：`--paper #ECEEE5` / `--sheet #FBFAF4` / `--ink #17202A` / `--cobalt #2B45D4` / `--persimmon #E4552F` / `--moss #1B7A58`；硬投影墨蓝。
+- **深色主题**（`:root[data-theme="dark"]`）：夜读卡片盒——`--paper #0F151B` / `--sheet #172029` / `--ink #ECE8DD`（暖纸白）/ `--cobalt #6C86FF` / `--persimmon #FF7B58` / `--moss #42C093`；高亮色上文字改用 `--on-accent #0E1524` 保证对比；卡片硬投影改为 `#3B4FB8`；下载托盘在深色下反转为浅色便签（tray 独立 token）。所有颜色通过 CSS 变量，`data-theme` 切换无重渲染。
+- **主题切换**：`App.tsx` 的 `theme` 状态（`initialTheme`：`?theme=` 查询参数 → `localStorage['pt.theme']` → 系统 `prefers-color-scheme`），写入 `<html data-theme>` 并记忆；顶栏右侧 `.theme-btn`（`◐ 深色/浅色`）切换。`index.html` 头部内联脚本在首帧前设置 `data-theme`，避免深色启动闪白。
+- **交互与可达性**：`:focus-visible` 钴蓝 2px 描边；`prefers-reduced-motion` 关闭动画；响应式断点 820px；卡片切换保留 `slipInBottom/Top` 一个编排动效；`#explore/#search/#library/#downloads` 哈希可直达页签。
+- **文件**：`src/styles.css`（全部 token 与组件样式，双主题）、`src/App.tsx`（主题/页签状态）、`index.html`（首帧主题脚本）；预览图 `preview.png`（浅色）、`preview-dark.png`（深色）。
+
+## 2. 运行时架构与调用链
+
+```
+渲染进程 React ──(call)──▶ preload contextBridge.invoke ──(ipcRenderer.invoke('core'))──▶ 主进程 ipcMain.handle
+                                                                                         └─▶ core.dispatch(method, args) ─▶ HANDLERS[method]
+预览模式：浏览器 React ──(fetch)──▶ server.js POST /api/core ─▶ core.dispatch（同一份服务层）
+core 出口：export.arxiv.org API（串行 3s + 双车道） / data/cache/ / store.json / data/pdfs/（或自定义目录）
+```
+
+**启动时序（Electron）**
+
+1. `app.whenReady()` → `core.init(dataDir)`：读 `store.json`、重建推荐共现图（`recommend.initRecommend`）、加载缓存（`cache.initCache`）、续传未完成下载；800ms 后低优先级触发 `prewarm()`。
+2. 注册 `ipcMain.handle('core')` 与 `ipcMain.handle('pick-directory')`（系统文件夹选择框）。
+3. 创建 `BrowserWindow`（`contextIsolation: true`、`nodeIntegration: false`、`preload.cjs`），加载 `dist/index.html`；外链由 `setWindowOpenHandler` 交给系统浏览器。
+   - **隐藏系统标题栏**：Windows/Linux 使用 `titleBarStyle: 'hidden'` + `titleBarOverlay`（原生最小化/最大化/关闭按钮以主题色覆盖层绘制于右上角，高 46px）；macOS 使用 `titleBarStyle: 'hiddenInset'`。`preload` 暴露 `setTitleBarTheme(theme)` → `ipcMain.handle('set-titlebar-theme')` → `win.setTitleBarOverlay(...)`，`App` 主题 effect 同步浅色 `#ECEEE5/#17202A` 与深色 `#0F151B/#ECE8DD` 配色。
+   - **刷新快捷键**：`main.js` 在 `win.webContents` 的 `before-input-event` 中拦截 `F5`（以及 `Ctrl+R` / macOS `Cmd+R`），`event.preventDefault()` 后调用 `webContents.reload()`（忽略长按自动重复）；不依赖默认菜单的 Reload 加速键，隐藏标题栏后同样可用。
+   - 渲染层检测 Electron 桥后在 `<html>` 写 `data-electron="1"`：顶栏 `.topbar` 设为 `-webkit-app-region: drag` 并 `padding-right: 154px` 避让窗口按钮，顶栏内按钮/链接保持 `no-drag`；浏览器预览无该标记，不增加留白。
+4. React 挂载：`getTaxonomy()`（本地）、`refreshStats()`（4s 轮询）、默认进入「发现」→ `getFeed({mode:'trending'})`。
+
+**页签常驻与在途请求**：`App.tsx` 将「发现 / 探索 / 检索 / 收藏 / 下载」五个页签同时挂载，只用 `display` 切换可见性（激活 `contents` / 隐藏 `none`），不做条件卸载。因此切换界面时：
+- 组件状态保留：检索词与结果、卡片浏览位置、笔记草稿与收藏夹筛选、下载列表都不会丢；
+- 在途 `getFeed` / `search` 的 IPC 请求在主进程继续执行并写入缓存，切回页签时结果直接呈现（同键并发由缓存 single-flight 合并，不会重复请求；旧筛选的过期响应只被前端 `cancelled` 标记忽略，不会取消网络请求）；
+- `FeedPage` 通过 `active` 属性在不可见时暂停：全局快捷键监听、停留计时/已读判定（切走时结算本次可见停留并按 ≥3s 决定是否 `recordSeen`）、浏览过半预取；切回后重新开始计时。
+
+**渲染进程不能直接触达的能力**全部收敛在 `core.js` 的 `HANDLERS` 白名单（见 §4）。
+
+## 3. 数据模型
+
+### 3.1 `data/store.json`
+
+| 键 | 内容 |
+|---|---|
+| `favorites` | `{ [arxiv_id]: { paper, note, savedAt, noteUpdatedAt?, folderId? } }`；paper 为完整论文对象（标题/作者/摘要/TL;DR/tags/keywords/venue/report_type/分类/日期/链接）；`folderId` 为空串/缺省表示未分类 |
+| `folders` | `{ [folderId]: { id, name, createdAt, updatedAt? } }`；收藏夹（用户自定义名称 ≤30 字、同名拒绝），删除收藏夹时把夹内论文的 `folderId` 置空（移回未分类，不删收藏） |
+| `history` | 最近 300 条已浏览记录 `{ id, title, cats, ts }`（`recordSeen` 写入；用于信息流去重与推荐偏好） |
+| `downloads` | `{ [arxiv_id]: { id, title, pdfUrl, status, bytes, path, error, updatedAt } }`，status ∈ queued/downloading/done/failed |
+| `settings` | `{ downloadDir, cacheMaxEntries, cacheEnabled, pwcEnabled, pwcEnrichOnOpen, pwcMinIntervalMs, pwcCacheDays, catalogCacheHours }`（均可选手动配置：默认 40 条池条目 / 缓存开启 / PwC 开启 / 打开详情增强 / 1200ms / 7 天 / 12 小时） |
+| `recommend` | `{ events[≤500], disliked{}, muted{}, papers{≤1500 特征}, exposures{total,cats,papers} }`（推荐系统的行为日志、反馈、特征库与曝光计数） |
+
+### 3.2 `data/cache/`
+
+- `entries.json`：`{ v:1, entries:[ {key,label,total,queryUsed,profile,items:[{id,score?,reasons?,explore?}],fetchedAt,lastAccessAt,hits,freshTtl,lastError,lastErrorAt,pinned?} ] }`；`pinned:true` 的条目（如 `pool:v1:pwc:merged`）不参与 LRU 淘汰。
+- `papers.json`：`{ v:1, papers:{ [arxiv_id]: {…论文正文（含 tasks/methods/pwc/sources 等可选增强字段），去掉 score/reasons/explore} } }`，正文按 id 去重共享；仅被 PwC 渠道合并入库的论文由 `putRefs('pool:v1:pwc:merged', ids)` 保持引用，避免 `gcPapers()` 回收（保留最近 600 篇）。
+- 与 `store.json` 物理隔离：**缓存可整体删除/损坏重建，不影响收藏、笔记、下载记录**。
+
+### 3.3 `data/catalog.json`
+
+Papers with Code 目录快照（`electron/catalog.js` 读写，原子写）：`{ v:2, syncedAt, recentDays, baselineDays, methods[686], tasks[324], taskAreas[6], conferences[28], trending[≤20], topDomains[8], trendingDomains[8] }`（描述裁剪至 240 字，约 418KB）。`taskAreas` 来自 `/api/v1/areas/with-tasks/`，每项 `{ id, name, description, task_count, paper_count, tasks:[{slug,name,paper_count,level}] }`（只含顶层任务，共 191 个；按论文数降序，与 PwC `/tasks`「All Domains」一致）。同步时方法/任务分页拉取（`page_size=100`）；会议、趋势、趋势方法、Top Domain（`/tasks/top?limit=8`）、Trending Domain（`/tasks/trending?limit=8`）、All Domains（`/areas/with-tasks/`）单次拉取；`catalogCacheHours`（默认 12h）内 `updateFeed` 后台同步会跳过；旧版 v1 快照缺少 `taskAreas` 时（`schemaVersion < 2`）不受 TTL 跳过，首次同步自动补齐并写回 v2。文件缺失/损坏时按空目录处理，探索页显示「↻ 同步目录」按钮；与 `data/cache` 独立，清空缓存不影响目录快照（反之亦然）。
+
+### 3.4 PDF 目录
+
+默认 `data/pdfs/<arxiv_id>.pdf`；可在「收藏」页「更改目录…」改为任意可写目录（Electron 弹系统文件夹选择框，预览模式为路径输入框）；「恢复默认」清空 `settings.downloadDir`。
+
+## 4. 服务层接口（IPC 白名单）
+
+`core.dispatch(method, args[])` 对应 `HANDLERS`：
+
+| method | 参数 | 返回要点 |
+|---|---|---|
+| `getProfileSummary` | — | 画像摘要（stage/signals/topConcepts/topCats/exploreRatio） |
+| `getTaxonomy` | — | 内置 27 领域 + 关键词动态领域 + 自定义领域；36 顶会 + 12 期刊；内置 12 学者 + 本地高频作者 + 自定义研究者 |
+| `getFeed` | `{mode, areaId, venueId, authorId, session?, count, rangeDays}` | **只读本地库**：`{label, items, profile?, updatedAt?, needsUpdate?, cache}`，不发起网络；旧固定切片接口（保留兼容） |
+| `getFeedPage` | `{mode, areaId, venueId, authorId, methodId?, taskId?, paperId?, session?, limit=20, rangeDays, exclude[], refresh, cycle=true}` | **无限发现流（本地）**：本地池 + 本地库候选，排除 `exclude` 中已加载 id 后返回下一页；`methodId`（池 `pool:v1:method=<slug>`）/`taskId`（池 `pool:v1:task=<slug>`）按论文 `methods/tasks` 匹配补充；`paperId` 单篇入口（该论文排第一，后续接本地热门）；`venueId` 支持 `pwc:<slug>` 映射到目录会议；本地刷完一轮自动洗牌循环（`cycled=true`）；`refresh=true` 本地重选/洗牌；返回 `{label, items, profile?, totalLocal, sourceTotal?, remaining, exhausted, cycled, needsUpdate, updatedAt, cache}`，不联网 |
+| `updateFeed` | `{mode, areaId, venueId, authorId, methodId?, taskId?, paperId?, session?, count, rangeDays}` | **显式更新**：① **探索实体（`methodId` / `taskId` / `venueId=pwc:<slug>`）以 Papers with Code 为主源**：`pullPwcEntity` 请求 `/api/v1/{methods\|tasks\|conferences}/{slug}/papers?page=1&page_size=count` → 归一化（仅保留有 `arxiv_id`）→ 合并入库 → 覆盖对应池（`pool:v1:method=…` / `task=…` / `venue=pwc:…`），返回 `primarySource:'pwc'`、`pwcMerged`、`pwcTotal`（接口 `count`）；失败或 `pwcEnabled=false` 自动回退 arXiv 检索式池，返回 `primarySource:'arxiv'`，失败回退带 `pwcFallback:true` + `pwcError`；两者都失败抛错并保留旧内容。② 其他来源：arXiv 拉取 `count` 篇（10–100）写入本地池/本地库（`paperId` 走热门池），并行 PwC 趋势列表按 `arxiv_id` 合并入同一本地库；后台触发 `syncCatalog({force:false})`。返回 `getFeedPage` 第一页（20 条）并附带 `pwcMerged`/`pwcError`/`arxivError`/`primarySource`/`pwcTotal` |
+| `getCatalog` | — | 本地目录快照 `{syncedAt, recentDays, methods[686], tasks[324], taskAreas[6], conferences[28], trending[≤20], topDomains[8], trendingDomains[8], counts}`；只读 `data/catalog.json`，不联网 |
+| `syncCatalog` | `{force?: boolean}` | 从 PwC 同步目录（方法/任务分页 `page_size=100`、All Domains `/areas/with-tasks/`、会议、趋势、趋势方法、`/tasks/top?limit=8`、`/tasks/trending?limit=8`）并写回 `data/catalog.json`（v2）；`force=false` 且 `schemaVersion ≥ 2` 且未过 `settings.catalogCacheHours`（默认 12h）才跳过，旧版 v1 快照会强制补同步；各来源独立容错，全部失败才报错且保留旧快照 |
+| `enrichPaper` | `{arxivId?, paper?}` | 单篇详情懒增强（`/api/v1/papers/{arxivId}?include_resources=true`）：写 `pwc.citation_count / repositories / hf_* / leaderboard_ranks / conference / tldr`、`tasks/methods` 并集、会议回填；`pwcCacheDays` 内命中缓存；关闭或不支持时返回 `{ok:false}` |
+| `getPwcStatus` | — | `{enabled, enriched, libraryPapers}` |
+| `addCustomArea` / `removeCustomArea` / `addCustomAuthor` / `removeCustomAuthor` | `{name, query?}` / `id` / `{name}` / `id` | 自定义领域/研究者 CRUD（存 `store.custom`） |
+| `search` | `{query, field, sortBy, max, fuzzy, rangeDays, force, priority}` | `{total, items(带 score), queryUsed, cache}` |
+| `saveFavorite` / `removeFavorite` / `updateNote` | `{paper, folderId?}` / `id` / `(id, note)` | 收藏、移除、保存笔记（`folderId` 需为已存在收藏夹，否则按未分类） |
+| `getFolders` | — | `{folders: [{id,name,createdAt,count}]}`；轻量列表，供收藏夹选择弹层使用（不返回论文列表） |
+| `getLibrary` | — | `{items: Favorite[]（附 folderId 与装饰后的 paper）, folders: [{id,name,createdAt,count}], count}`；按 `savedAt` 倒序、收藏夹按创建时间正序 |
+| `createFolder` / `renameFolder` / `removeFolder` | `{name}` / `{id, name}` / `id` | 收藏夹 CRUD：名称去空白 ≤30 字、同名报错；`removeFolder` 返回 `{ok, moved}` 并把夹内论文移回未分类 |
+| `setFavoriteFolder` | `{id, folderId}` | 把收藏论文移入收藏夹（`folderId=''` 移回未分类；不存在则报错） |
+| `recordSeen` | `paper` | 写入 `history` |
+| `startDownload` | `{arxivId, pdfUrl, title}` | 入队（串行、间隔 1.5s） |
+| `getDownloads` | — | `{items(带 progress), counts, dir, defaultDir, custom}` |
+| `openDownloadsDir` / `setDownloadDir` / `resetDownloadDir` | — | 打开/校验并保存/恢复默认下载目录 |
+| `trackEvent` | `{type, paper?, dwellMs?, query?, areaId?, note?}` | 推荐行为埋点，白名单 10 类事件 |
+| `getStats` / `clearCache` / `getCacheStats` | — | 全局统计（含 cache 统计）/ 清空缓存 / 缓存统计 |
+
+Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-directory')` → `dialog.showOpenDialog({properties:['openDirectory','createDirectory']})`。
+
+## 5. arXiv 抓取与调度
+
+- **限速**：`export.arxiv.org` 官方要求请求间隔 ≥3s、串行；`MIN_API_INTERVAL = 3000`。HTML 列表抓取受 `Crawl-delay: 15s` 约束（本应用已不使用 HTML 抓取）。不碰 robots 禁止的 `/search`、`/api`。
+- **双车道调度**：`scheduleApi(taskFn, priority)` + `pumpApi()`：
+  - `high`=用户触发，`low`=预热/预取；总串行与 3s 间隔不变；
+  - `pumpApi` 在等待 3s 间隔期间不锁定任务，等待结束后先取 `high`，再取 `low` —— 用户请求可插队低优先级以便尽快返回；
+  - 正在执行的单个请求不可抢占（保持串行礼貌）。
+- **重试**：`doApiFetch` 单次拉取总预算 **150s / 最多 3 次尝试**：429/5xx 尊重 `Retry-After`（无则 4s→8s 退避 + 随机抖动），网络层错误按 2.5s→5s 退避并在每次尝试内自动切换线路；其余 4xx 不重试。网络异常由 `netError` 归一为可读原因（连接被拒绝（检查代理是否启动）/ 连接超时（请检查网络或代理/VPN）/ 请求超时（arXiv 响应过慢）/ 连接被重置 / 域名解析失败）。超过总预算的错误追加“总耗时 150s 已停止重试”。
+- **更新失败提示**：`cache.cached(force)` 失败回退旧值时在 `cacheMeta` 附带 `lastError`；`updatePool` 将真实原因透传为 `更新失败：<原因>（已保留本地库原有内容，可稍后重试）`（不再统一写“网络异常”）。`FeedPage` 在选项栏下方显示持久的 `.update-err` 提示（toast 仍同时弹出），下次「更新」成功或切换来源时清除；平铺与详细两种模式共用同一更新流程。
+- **代理与多线路**：
+  - 线路顺序：`系统代理（Electron session.resolveProxy 探测）→ 环境变量 HTTPS_PROXY/HTTP_PROXY → 直连`，`routeList()` 去重后依次尝试；`httpGet` 在当前线路**建连失败**（超时/拒绝/重置）时自动切换下一条，同一次请求内完成；`doApiFetch` 仍保留 4 次退避重试（3s→6s→12s），最终错误附带“已尝试：代理 …、直连”便于定位。
+  - Electron `main.js` 在 `app.whenReady` 后调用 `session.defaultSession.resolveProxy('https://export.arxiv.org')`，解析 `PROXY/HTTPS host:port` → `core.setNetworkProxy('http://host:port')`（SOCKS 结果暂不解析，回退环境变量/直连）；Node 侧请求默认不读 Windows 系统代理，这是代理环境（Clash/v2ray 等）下直连超时的根因。
+  - `ProxyAgent` / `Agent` / `undici.fetch` 复用单例（保持长连接）；建连超时 `CONNECT_TIMEOUT=15s`（undici 默认 10s 偏短）；单次 API 请求超时 120s、整次更新总预算 150s（100 条热门池服务端生成可达 60s+）；`FeedPage` 更新按钮实时显示已等待秒数（避免长时间无反馈像卡死）。
+  - **网络诊断脚本**：`npm run diag:net`（`scripts/net-diag.mjs`）分层输出 DNS → 各线路 TCP 建连 → HTTPS 响应头/正文耗时与结论；`-- --stress` 追加直连 5 次稳定性，`-- --full` 追加 100 篇热门池请求。`getNetworkInfo` 可查看当前线路与生效代理（凭据已掩码）。
+- **解析**：`fast-xml-parser`（`removeNSPrefix`、属性前缀 `@_`）→ `parseAtom` 统一成 Paper，派生 `tldr`（规则抽取问题/方法/结果句）、`tags`（关键词规则）与 `keywords`（tags + 概念词表抽取，去重最多 6 个）；`primary_category`、`pdf/abs` 链接齐全。新增保留 `comment`、`journal_ref`，由 `extractVenueInfo` 解析 `venue / venue_id / venue_kind / venue_year / report_type`：
+  - 会议/期刊别名表由内置 `CONFERENCES`/`JOURNALS` 的 `co:`/`jr:` 别名自动生成，先查 `journal_ref` 再查 `comment`；年份取别名附近 4 位年份或 `'YY`；≤3 字符别名区分大小写避免误匹配；
+  - `report_type` 由 `comment + journal_ref` 中 `oral / spotlight(highlight) / poster` 词边界匹配得到，优先级 Oral > Spotlight > Poster；未识别时来源为 `arXiv`、类型为空；
+  - 旧缓存/收藏无 `comment` 时由 `decoratePaper` 在读取路径补齐（来源回退为 `arXiv`，关键词由 tags + 概念补算）。
+- **代理兼容**：检测到 `HTTPS_PROXY/HTTP_PROXY` 时用 `undici` 包的 `fetch` + `ProxyAgent`（Node 内置 fetch 与 npm 版 undici 混用会报 `invalid onRequestStart method`）；无代理时用全局 fetch。
+
+## 6. 检索与信息流基础
+
+- **检索式** `buildQuery(query, field)`：已含字段前缀/布尔运算符的输入原样透传；否则按字段拼 `all/ti/abs/au/cat`，多词 `AND` 连接，引号短语保留。
+- **时间范围**：`rangeDays > 0` 时以 `(query) AND submittedDate:[YYYYMMDDHHMM TO YYYYMMDDHHMM]`（UTC）拼接；池化实现下时间范围改在本地用 `inRangeDays` 过滤，不再进网络查询。
+- **模糊重排** `fuzzyScore`：标题词 1.0 > 标题子串 0.92 > 作者词 0.85 > 摘要词 0.78 > 摘要子串 0.72，否则在词表内用字符二元组相似度（≥0.75 才计分），对拼写错误容错。
+- **零结果兜底**：原始检索式且多词时，若 AND 结果为空，退化为 OR 组合再交给本地模糊重排兜底（返回的 `queryUsed` 会标注实际表达式）。
+- **热门** `hotScore`：热点词命中 + 近 5 天衰减。
+
+### 6.1 论文详情字段与渲染（发现 / 检索 / 收藏共用）
+
+- **标题与摘要公式**：`src/components/PaperDetail.tsx` 的 `MathText` 将文本切分为普通文本 / 行内公式 / 行间公式，支持 `$...$`、`$$...$$`、`\(...\)`、`\[...\]`，公式用 KaTeX（`katex.renderToString`，失败回退原文本）渲染；普通文本走 React 文本节点，不注入 HTML；对 `$5 and $10` 这类金额做简单避让。依赖 `katex` + `@types/katex`（字体随 `dist` 打包）。TL;DR、摘要、列表标题均经 `MathText`。
+- **作者**：`AuthorList` 每位作者为按钮，点击生成 `au:"Last, First"` 检索式（`authorSearchQuery`）→ App `openSearch` 注入 `SearchRequest` → 检索页自动填充并检索；超过 max 位显示“等 N 人 · 展开全部”。检索页内点击作者直接 `jumpQuery` 原地重搜。
+- **来源/会议**：`PaperMeta` 仅在解析到明确会议/期刊时显示 `venue + venue_year`（如 `CVPR 2024`，附「会议 / 期刊」标记），未识别或仅 arXiv 预印本时**整行不显示**；有 `venue_id` 时点击跳发现页该会议/期刊信息流（`filter = {kind:'venue'}`）。
+- **报告类型（已从界面移除）**：后端仍解析 `report_type` 并保留 `session` 专场池接口（`pool:v1:session=<venueId>:type=<Type>`），前端不再展示「报告类型」行，也不提供专场跳转入口。
+- **关键词**：`keywords`（tags + 概念）渲染为按钮，点击生成 `all:"<关键词>"` → 检索页自动检索；检索页内原地重搜。
+- **摘要**：`AbstractBlock` 默认 CSS 3 行截断（`-webkit-line-clamp`），提供「展开阅读更多 ↓ / 收起 ↑」，展开时上报 `expand` 推荐信号。
+- **PwC 作为第二抓取渠道（与 arXiv 合并进同一本地库，不做独立信息流/入口）**：新增 `electron/pwc.js`（趋势列表 + 单篇详情获取 + 合并规则 + 串行限速队列 `pwcMinIntervalMs`）；`cache.js` 新增 `getPaper / upsertPaper` 并让 `storeEntry` 对已存在论文做权威字段合并（arXiv 字段优先，保留 PwC 增强/任务方法/真实会议）；`core.js` 新增 `pullPwcTrending`（供 `updateFeed` 调用）与 `enrichPaper / getPwcStatus`。同一篇论文在 `papers.json` 里一条记录，arXiv 字段为主，PwC 写入 `pwc` 命名空间；探索页不提供 PwC 趋势入口，也不建 `pool:v1:pwc:trending`。
+  - 更新行为：点「↻ 更新」时 arXiv 与 PwC 并行拉取；PwC 失败仅记录 `pwcError` 不影响 arXiv 入库，arXiv 失败但 PwC 成功时仍返回本地最新第一页并附 `arxivError` 提示，两者皆失败才抛错。新合并的 PwC 论文直接进入本地库，对热门 / 为你推荐 / 随机 / 检索可见。
+  - 合并规则：`arxiv_id` 去 `vN` 为唯一键；标题/摘要/作者/分类/链接/venue 以 arXiv 优先，PwC 仅补空；`tasks/methods` 并集（各≤10）；`pwc` 命名空间存 `paper_id/url/citation_count/conference/tldr/repositories(≤3, num_stars)/hf_models|datasets|spaces(≤3)/leaderboard_ranks(≤5)/trending_rank/trending_at/enriched_at`；本地未识别会议时用 PwC `conference_name` 回填 venue；无 arxiv_id 的 PwC 条目跳过。
+  - 详情卡片：`PaperMeta` 展示「任务 / 方法」行；`PwcResources` 展示被引数、GitHub 仓库（★ stars / 官方标记）、HF 资源数、榜单徽章（`SOTA` 或 `#N on Dataset`）及“查看 ↗”；打开详细卡片 450ms 防抖后调用 `enrichPaper`，失败静默不影响浏览。
+  - 设置项：`settings.pwcEnabled`（默认 true，false 时更新/PwC 增强/目录同步跳过）、`pwcEnrichOnOpen`、`pwcMinIntervalMs`、`pwcCacheDays`（默认 7）、`catalogCacheHours`（默认 12）；缓存容量默认提到 40 池条目 / 32MB 以容纳增强字段。
+  - 保活池：`cacheMod.putRefs('pool:v1:pwc:merged', ids)` 写入 pinned 引用条目（不读写论文正文、淘汰时受保护），避免仅由 PwC 合并入库的论文在 `gcPapers()` 回收时被清掉；保留最近 600 篇。
+- **PwC 目录快照与探索页实体化（`electron/catalog.js`）**：
+  - 数据来源：`/api/v1/methods`（分页 `page&page_size=100` 共 686）、`/api/v1/tasks`（324）、`/api/v1/areas/with-tasks/`（All Domains：6 个 Research Area 分组，Audio 22 / General 37 / Language 23 / Other 17 / Video 20 / Vision 72 共 191 个顶层任务，保留分区简介、任务数、分区论文总数与每任务论文数；`normalizeTaskAreas`）、`/api/v1/conferences`（28）、`/api/v1/papers/trending?limit=20`、`/api/v1/methods/trending`（按 slug 合并 `trend_score / recent_paper_count`）、`/api/v1/tasks/top?limit=8`（Top Domain：按 `paper_count` 排序）、`/api/v1/tasks/trending?limit=8`（Trending Domain：`recent_paper_count / trend_score`，并带 `recent_days=30`）；所有请求走 `pwc.js` 的 `pwcApiGet` 同一串行限速队列，单页失败重试 1 次，各来源独立容错；快照存 `data/catalog.json`（v2，描述裁剪 240 字，约 418KB）。
+  - 探索页结构（`ExplorePage.tsx`）：Trending Research（两列：**Top Domain** 8 个展示论文数 / **Trending Domain** 8 个展示 `近30天 N`）→ **Method Library**（搜索 `Search methods…` + 趋势优先 + 每次展开 40 个）→ **Task Library**（搜索 `Search tasks…`）→ **All Domains**（`taskAreas` 6 个分区卡片：名称 + `N tasks · M papers` + 2 行简介 + 任务双列目录，每项显示任务名与论文数，点击进入 `任务 · X` 流；副标题 `Browse research by area. Click any task to see trending work.`）→ 会议（PwC 28 个会议卡片；原内置顶会与期刊 chips 已移除）→ 研究领域 → 研究者；右上角「↻ 同步目录」与同步时间。各区块标题为 `.section-toggle` 按钮（`aria-expanded`），默认收起，点击展开内容、再点收起；`LibrarySection` 用内部 `open` 状态，其余区块用 `ExplorePage` 的 `openSections` 状态；收起时隐藏内容并收紧下边距，数量徽标保留。页签隐藏时保留，每次切回刷新本地快照。
+  - 实体流：点击领域 / 方法 / 任务 / 会议分别生成 `FeedFilter = {kind:'task'|'method', id:slug, name}`、`{kind:'venue', id:'pwc:<slug>', name}` 或（保留）`{kind:'paper', id, name}` → App 设置 filter 并切到发现页；`FeedPage.poolArgsOf` 转成 `taskId / methodId / venueId / paperId`。Top/Trending Domain 均进入「任务 · X」流；`feedLabel` 输出「方法 · X」「任务 · X」「论文 · 标题」；`localSourceExtras` 按 `methods/tasks` 列表做归一化名称匹配（忽略大小写、括号与标点）。
+  - **这些探索实体流的更新主源为 PwC**（`electron/pwc.js` `fetchEntityPapers(kind, slug, limit)` → `normalizeEntityPapers(data,{now, venueOverride})` / `mergeEntityPaper`；`core.js` `pwcEntityOf / entityPoolKey / pullPwcEntity`）：
+    - 请求 `GET /methods/{slug}/papers`、`/tasks/{slug}/papers`、`/conferences/{slug}/papers`（`page=1&page_size=count`，上限 100）；列表对象自带 `citation_count / repositories / hf_* / leaderboard_ranks / tasks / methods / tldr`，归一化时直接写 `pwc.*` 并置 `pwc.enriched_at=now`（打开详情不再重复增强）。
+    - 只保留有 `arxiv_id` 的条目（去 `vN`、去重）；已有本地论文按「已有 arXiv 字段优先、缺失才补」合并，`tasks/methods` 并集，`pwc` 写入；新论文补 `published / abs_url / pdf_url`（缺失回退 arXiv 链接）、`tldr`（`makeTldr`）、`tags`（`makeTags`），再经 `decoratePaper` 生成 `keywords / venue`。会议实体强制 `venue = catalog 会议名`、`venue_id = pwc:<slug>`、`venue_kind = conference`、`venue_year`。
+    - 合并后的论文覆盖写入对应池（与 `poolForRequest` 同键）并 `rememberPwcIds` 保活；界面更新按钮标题/空态按钮文案按「从 Papers with Code 拉取」显示，成功 toast `已从 Papers with Code 更新到本地库（拉取 N 篇，来源共 M 篇）`（M 取自 `pwcTotal`；`updateFeed` 返回的是第一页 20 条，提示不再用固定页大小冒充展示总数）。
+    - 回退：`pwcEnabled=false` 时直接走 arXiv 且不报 PwC 错误；PwC 请求/解析失败或无可用 arXiv 条目时走 arXiv 实体检索式池，返回 `pwcFallback:true` 与 `pwcError`，toast 以警告提示回退原因。研究领域 / 研究者流不走 PwC（PwC 无对应论文接口），仍为 arXiv 主渠道 + PwC 趋势。
+- **发现页浏览模式**：`FeedPage` 的 `viewMode: 'detail' | 'list'`（localStorage `pt.feedView`），`feed-head` 右侧 `.view-toggle` 切换。`detail` 为原有单篇卡片（不变）；`list` 渲染 `.paper-list`（`max-height: calc(100vh - 268px)` + 内部滚动）中的 `.paper-row` 简略条目（序号 / 标题 MathText / 作者前 3 / 日期 / 分类与「会议 + 年份」/ 关键词前 3 / `tldr.problem || abstract` 单行省略 / 星标收藏 / 打开 arXiv）。点击条目设置 `index` 并切回 `detail`；`list` 模式下不启动停留计时与已读标记、禁用 `↑/↓/S/D/O` 快捷键。
+- **无限发现流**（短片式，无固定总数）：前端每次向 `getFeedPage` 取 20 条，后续请求携带当前列表最近 800 个 id 作为 `exclude`。
+  - 候选 = 当前来源本地池（≤100 条）+ `localSourceExtras` 从整个本地库（`cacheMod.listPapers()` 去重池）按来源匹配出的补充论文（热门/随机构成全库；领域按 `cat:`/检索词匹配；会议按 `venue_id`/别名匹配；学者按姓名匹配；为你推荐对全库跑 `rankForYou`）；未读优先。
+  - 达到列表尾部前 4 条时自动预取下一页；详细模式点「下一条」到底时自动加载并前进到新第一条；平铺模式滚动到距底 320px 内追加行。
+  - 本地候选按 `exclude` 取完后自动洗牌循环（`cycled=true`，label 追加「· 本地库循环」并 toast 一次）；本地库为空/该来源无匹配时 `needsUpdate=true` 引导点「更新」。
+  - 顶栏操作：「⟳ 刷新」= `refresh=true` 从本地库重新挑选/洗牌并替换列表（不联网）；「更新拉取 20 / 50 / 100 篇」仅作用于「↻ 更新」从 arXiv 拉入本地库的数量（`updateFeed` 的 `count`，界面仅提供 20 / 50 / 100 三档，后端仍按 10–100 截断，默认 20，不再限制浏览总数）；平铺/详细共享同一列表状态。
+
+### 6.2 收藏 / 收藏夹 / 笔记与独立下载页
+
+- **收藏页（`LibraryPage.tsx`）只负责收藏管理**：收藏列表、收藏夹、笔记、导出（BibTeX / 纯文本 / CSV，按当前筛选列表导出）。下载队列与下载目录管理已拆到独立的「下载」页签。
+- **笔记按需显示**：默认每张收藏卡片只显示「＋ 写笔记」按钮；点击后该卡片才出现 `<textarea class="note">`（自动聚焦），失焦时若内容变化调用 `updateNote(id, text)` 保存并 toast「笔记已保存」；已有非空笔记的卡片始终显示输入框；「删除笔记」调用 `updateNote(id, '')` 清空并重新折叠回按钮。未创建笔记时不渲染输入框。
+- **收藏夹**：
+  - 顶部 `.folder-bar`：tab 为「全部 / 未分类 / 各收藏夹」（实时显示篇数）；右侧输入框 +「＋ 新建收藏夹」调用 `createFolder({name})`。
+  - 选中自定义收藏夹时显示 `.folder-ops`：当前收藏夹名称、内联「重命名」（`renameFolder`，输入框 + 保存/取消）、「删除收藏夹」（`removeFolder`，确认后夹内论文移回未分类、不删除收藏）。
+  - 每张收藏卡片操作行的 `.folder-select` 下拉（未分类 + 全部收藏夹）调用 `setFavoriteFolder({id, folderId})` 即时移动；卡片 `folderId` 置空即未分类。
+  - 前端按 `folderId` 客户端过滤与计数；`getLibrary` 同时返回 `folders`（含 `count`）供初始化。
+- **收藏时选择收藏夹（`FolderPicker.tsx`）**：`FeedPage`（详细卡片「收藏 (S)」、平铺行内星标）与 `SearchPage`（结果卡片「☆ 收藏」）点击收藏时不直接写入，而是打开弹层：
+  - 打开时调用 `getFolders` 读取收藏夹；列出「未分类」+ 各收藏夹（含篇数），单选高亮；底部主按钮动态显示「收藏（未分类）」/「收藏到「X」」。
+  - 弹层内输入名称「＋ 新建」调用 `createFolder` 并自动选中新收藏夹；点确认才调用 `saveFavorite({ paper, folderId })`（`track('save')`、`recordSeen` 也在确认时触发），成功后关闭弹层、标记已收藏并 toast `已收藏到「X」`/`已收藏（未分类）`；取消、点遮罩或按 Esc 不收藏。
+  - 弹层打开期间发现页键盘快捷键停用；已收藏论文再次点击提示「已经在收藏里了」。
+  - 已在收藏页的论文仍可用卡片操作行的 `.folder-select` 随时移动收藏夹。
+- **下载页（`DownloadsPage.tsx`）**：`App.tsx` 第五个页签「下载」（导航按钮在有活动任务时显示 `(N)`；`#downloads` 可直达）；仅页签可见时轮询 `getDownloads`（有活动任务 1s，空闲 3s）；展示已完成/排队/下载中/失败计数、保存目录（自定义/默认）、更改目录、恢复默认、打开下载目录、任务列表（进度条/百分比/字节、失败原因 + 重试）。右下角 `DownloadTray` 点击跳到该页签。收藏卡片仍保留单个「⇩ 下载 PDF」快捷动作，但不再显示下载队列/目录管理。
+
+## 7. 个性化推荐机制
+
+模块：`electron/recommend.js`。流程：**行为事件 → 双时间尺度画像 → 概念共现图(PMI 扩散) → 七维打分 → MMR+配额重排 → 探索位 → 推荐理由**。
+
+### 7.1 行为信号（`trackEvent`）
+
+| 事件 | 强度 | 前端触发点 |
+|---|---|---|
+| `save` | 5 | 收藏成功 |
+| `note` | 6（笔记文本额外抽概念 ×0.5） | 笔记失焦保存且非空 |
+| `download` | 4 | 发起 PDF 下载 |
+| `open_abs` | 3 | 打开 arXiv 链接 |
+| `search_click` | 2.5 | 点击检索结果标题 |
+| `expand` | 1.5 | 展开完整摘要 |
+| `search` | 1（检索词抽概念） | 提交检索 |
+| `area_pick` | 2（领域种子：该领域分类×0.8、概念×0.8） | 冷启动选领域 / 探索页选领域 |
+| `view` | 停留 ≥2s：`min(dwell/30s, 2)`；<2s 记 −0.5（快速跳过） | 切卡/离开页面时上报 |
+| `dislike` | −3 | “🙈 不感兴趣” |
+
+- 长期画像 τ=14 天；短期意图 τ=2 小时并额外 ×1.5；读取时按时间戳即时衰减。
+- `history`（已读，用于发现页去重）与 `view` 信号解耦：前端在卡片离开/重载时上报 `view` 停留信号，但只有停留 ≥3s 或显式操作（收藏/下载/打开/展开/不感兴趣）才调用 `recordSeen` 写 `history`。这样快速切换数量/时间范围不会把刚加载的卡片误判为已读导致列表变化。
+- 兼容迁移：没有 `save` 事件的历史收藏按其 `savedAt` 补算一次 save 权重。
+- `dislike` 额外：论文进 `disliked` 永久过滤；其最高权概念进 `muted` 屏蔽 30 天（含该概念的论文 Rel ×0.3）。
+
+### 7.2 研究关系图
+
+- 受控概念词表 29 个（同义归并：LLM/大语言模型、RAG/retrieval-augmented、Retrieval、Evaluation、Benchmark、Diffusion、Multimodal、Transformer、RL、Alignment、Reasoning、CV、VLM、Federated、GNN、Code、Robotics、AI Safety、Hallucination、Fine-tuning、Prompting、Embedding、Medical、Speech、Efficiency、3D、Time Series、Quantum）；12 领域种子 `AREA_SEEDS`。
+- 论文→特征 `paperFeatures`：`c`=概念权重（标题命中×2、摘要×1、标签×1.5，归一化取 Top8）、`cats`、`primary`、`au`（前 2 作者）、`pub`。
+- 特征库 `store.recommend.papers` ≤1500 篇；`ingestedIds` 保证同一篇只计入一次共现图。
+- 共现图：`df[label]`、`pairs[a|b]`、`total`；PMI = `max(0, ln(n_ab·N/(n_a·n_b)))`；二跳扩散 `cSpread[c]=Σ_{c'} PMI(c,c')·share(c')` 归一化，最终 Graph 原始分 = `Σ w·(share(c) + 0.3·cSpread(c))`，在候选集内 min-max 归一化。
+
+### 7.3 七维打分与重排
+
+| 维度 | 权重 | 计算 |
+|---|---|---|
+| Rel 兴趣相关 | 0.35 | `0.7·概念余弦 + 0.2·分类亲和 + 0.1·作者亲和`（含屏蔽概念 ×0.3） |
+| Graph 图相关 | 0.15 | 二跳扩散分（候选内归一化） |
+| Fresh 时效 | 0.12 | `exp(−ageDays/10)`，按 `published` |
+| Hot 热度 | 0.10 | 14 个热点词命中数 `/8` 封顶 |
+| Quality 质量代理 | 0.08 | 标签丰富度 + 摘要长度 + `cs.*` 分类（引用数不可得的折中） |
+| Novelty 新颖 | 0.10 | `1 − maxSim(论文, 近期收藏/浏览 Top45)` |
+| Explore 探索 | 0.10 | `0.5/√(1+分类曝光) + 0.5/√(1+论文曝光)`（UCB 思路） |
+
+- 总分为 7 维加权和；`WEIGHTS` 常量集中定义。
+- **MMR**：λ=0.85，贪心选择 `0.85·score − 0.15·maxSim(已选)`。
+- **配额**：单主分类 ≤ `ceil(limit·0.4)`；同一第一作者 ≤2 篇。
+- **探索位**：`ε=0.3`（稀疏）或 `0.1`（丰富/暖画像）；从剩余候选中选“高新鲜/热度、低相关（< 相关度中位数）”替换尾部槽位，且不突破分类配额。
+- **过滤**：已读（history）、已收藏、已下载、`disliked`、`seen`（通过 `rankForYou` 内统一排除）。
+- **理由**：`reasons[]` 最多 2 条 —— `探索发现 · 帮你看看新方向`、`匹配主题：X、Y`、`因为收藏了/看过 «标题…»`、兜底 `根据你的阅读兴趣挑选`。
+- **画像指纹** `profileHash`：`stage + 收藏 id 列表 + Top 分类 + Top 概念` 的 djb2 哈希（供缓存键/调试，池化后不再进 feed 键）。
+
+### 7.4 冷启动与实时更新
+
+- **阶段**：无正信号 `cold`；<5 个 `sparse`；≥5 个 `rich`。`exploreRatio`：`rich→0.1`，其余 `0.3`。
+- **冷启动内容**：跨领域热门——按主分类分组轮流交错取卡（天然覆盖多领域），理由为 `冷启动 · 跨领域热门`；发现页顶部展示 12 领域引导 chip，点选后写入 `area_pick` 并重载。
+- **实时更新**：事件即时写盘并增量影响画像；当前批次卡片不突变（仅 `dislike` 当场移除该卡）；下一批（换一批/重载）自动用新画像重排；候选池全看遍时才等一次强制刷新。
+
+### 7.5 效果评估指标（设计目标）
+
+- 离线（事件日志回放、时间切分）：nDCG@10、Recall@20、MRR（以下一次会话的收藏/下载/打开为标签）、覆盖率、域内多样性（1−平均余弦、分类熵）、新颖度（未读比例、中位发表年龄）、探索命中率。
+- 在线（本地聚合，隐私优先）：CTR、收藏率、下载率、有效阅读率（≥30s）、快速跳过率、不感兴趣率、换一批率、次日回访；护栏：首屏 P95、额外 API 数、429 数。
+- A/B：会话级 10% 分流对照旧版策略，两比例检验 + bootstrap CI；参考目标：收藏率 +20% rel、有效阅读 +10%、快速跳过 −15%、nDCG@10 +0.05。
+
+### 7.6 展示形式
+
+- 「为你推荐」卡片流：顶部画像横幅（`推荐依据：概念 ｜ 偏好分类 ｜ 互动次数 · 探索位%`）或冷启动引导；卡片内理由条（普通主题/行为理由为蓝色，探索位为绿色 `探索发现`）；底部 `🙈 不感兴趣`。
+- 「探索」页结构：Trending Research（Top Domain / Trending Domain）/ Method Library / Task Library / All Domains（6 个 Research Area 分组任务）/ 会议 / 研究领域 / 研究者（前五者来自 `data/catalog.json` 快照，处于本地离线；选领域同时作为推荐种子，领域或任务 / 方法 / 会议进入对应本地无限流）。七个区块默认收起，点击标题展开、再点收起。
+- 检索页/「收藏」页的事件埋点让所有页面行为都能反哺推荐。
+
+## 8. 缓存设计（两级 + HTTP 语义）
+
+模块：`electron/cache.js`。
+
+### 8.1 结构与键
+
+- **L1 内存**热条目（MRU 列表 ≤8）+ **L2 磁盘** `data/cache/entries.json`、`papers.json`；磁盘写入 debounce 400ms + 原子替换；`entriesDirty/papersDirty` 分离，避免每次都重写大论文池。
+- 缓存单位 = 候选池（见 §9）：`pool:v1:trending`、`pool:v1:area=<id>`、`pool:v1:venue=<id>`、`pool:v1:author=<id>`、`pool:v1:foryou:cats=<cat|cat|cat>`（排序后拼接）、`pool:v1:search:q=<hash>:field=…:sort=…:range=…:fuzzy=…`、`pool:v1:cat=<c>:range=<d>`（随机池）。检索词规范化：trim → 合并空白 → NFC → 小写 → djb2。
+- 论文正文按 `arxiv_id` 去重入 `papers`；条目只存有序 `{id, score?, reasons?, explore?}`；响应通过 `resolvePayload` 还原为完整 Paper 并回填动态字段。
+
+### 8.2 过期、容量与淘汰
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| fresh TTL | feed 10min / search 15min / pool(随机) 30min / 空结果 5min | `freshTtl` 随条目存储；0 结果自动 5min |
+| stale 区间 | 至 24h `hardTtl` | 立即返回旧值 + 后台刷新（SWR） |
+| 容量 | 条目 `maxEntries=40`（`settings.cacheMaxEntries` 5–100，`pinned` 条目豁免淘汰）；论文池 ≤5000 篇 / ≤32MB；L1 ≤8 | 双上限同时生效 |
+| 淘汰 | LRU 至 80% 水位（`floor(max*0.8)`）；回收无引用论文 | 避免每次写入抖动 |
+| 后台刷新失败冷却 | 60s（`revalidateCooldown`） | 离线时不反复打接口 |
+| 启动免拉取宽限 | 默认 30s（`settings.startupGraceSeconds` 可调；`settings.startupNoFetch=false` 关闭） | 期内 stale 只读返回旧值，`grace:true`、`refreshing:false`，**不触发后台刷新** |
+| 关闭开关 | `settings.cacheEnabled=false` | 关闭后直连，行为与改造前一致 |
+| 旧键清理 | 启动时丢弃非 `pool:v1:` 前缀条目 | 版本/键格式升级后回收容量 |
+
+### 8.3 读写语义与并发
+
+`cached(key, {freshTtl, load, force})` → `{payload, cacheMeta:{status: fresh|stale|miss, cachedAt, ageMs, refreshing, staleReason?}}`：
+
+- **fresh 命中**：`hits++`，`touch`（`lastAccessAt`/`hits`/L1），零网络。
+- **stale 命中**：`staleHits++`；在启动宽限期内直接返回且 `grace:true`，**不联网**；宽限期外立即返回旧值并 `maybeRevalidate` 后台刷新（若已有 inflight 或 60s 内失败过则跳过）。
+- **miss / force**：走 `runFetch`；同键并发通过 `inflight: Map<key, Promise>` **single-flight** 合并（force 与普通请求同键也合并）。force 失败且存在未过 `hardTtl` 旧值时返回旧值并标 `staleReason:'network-error'`（stale-if-error）。
+- 成功写穿：`storeEntry` 覆盖条目、入论文池、LRU、`evictIfNeeded`、scheduleFlush；`deleteEntry`/过期清理时会回收无引用论文。
+- 磁盘损坏/缺失：`initCache` 整体 `try/catch` 按空缓存重建；写失败降级为内存缓存。
+
+### 8.4 响应与界面
+
+- 所有 `getFeed` / `search` 响应带 `cache` 元信息；`cacheBadgeText` 映射为徽标：`⚡ 缓存命中 · x 分钟前` / `⚡ 磁盘缓存 · x 分钟前（启动宽限，未联网）` / `⏳ x 分钟前缓存 · 后台更新中…` / `⚠ 网络异常 · 显示 x 分钟前的缓存` / `已刷新`。
+- 缓存统计并入 `getStats().cache`；`clearCache` 可手工清空；Electron `app.on('before-quit')` 调用 `core.flushCacheNow()` 同步刷盘，避免 400ms 去抖窗口内退出丢最近写入。
+
+### 8.5 测试要点（已覆盖，见 §11）
+
+键规范化同/异键；TTL 三态边界；LRU 水位与回收；单飞并发；force 失败回退；后台刷新失败冷却；0 结果短 TTL；磁盘损坏重建；重启持久化；clearCache。
+
+## 9. 抓取提速：池化切片与后台预取
+
+### 9.1 瓶颈拆解
+
+| 环节 | 典型耗时 | 结论 |
+|---|---|---|
+| 等串行队列（补齐 3s） | 0–3s | 优先级/预取可减少用户等待 |
+| RTT+TLS | 0.1–0.5s | 后续可用连接复用优化 |
+| export API 生成响应 | 单条 5–9s；100 条 16–47s（沙箱经代理；直连一般 2–10s） | 不可压缩，只能少请求/提前请求 |
+| 解析/打分/渲染 | <50ms | 可忽略 |
+
+底层约束：export API 必须串行 ≥3s（不做 API 并发）；HTML 15s crawl-delay 更慢不采用；全量快照数据更新滞后。因此提速策略是**池化减少请求数 + 预取隐藏延迟 + 本地处理**，而不是并发打 API。
+
+### 9.2 池化切片（已实现）
+
+- **信息流（热门/领域/会议/学者）**：池键只含来源，不含 count/rangeDays；一次拉 100 条入池。
+  - 请求时本地：`inRangeDays` 过滤 → 未读（不在 `history`）优先 → 取前 `limit` 条；**未读不足时用该范围内其余（已读）按池原顺序补齐**，返回数量恒等于 `min(limit, 该范围内池条数)`，且同一池同一范围内前缀稳定（30 ⊂ 50 ⊂ 100）。
+  - 改条数 / 改时间范围 / 点「换一批」（取下一批未读）**全部 0 网络**。
+  - 未读不足（`picked.length < limit`）时用该范围内其余（已读）补齐（v0.4 起不再自动刷池，只有点「更新」才刷新池）；池内该范围不足 count 时（如窄时间窗）返回实际条数。
+  - 「已读」判定：卡片**停留 ≥3s**（`view` cleanup 时判断）或发生收藏/下载/打开/展开摘要/不感兴趣等显式操作才写 `history`；快速切换数量/时间范围不产生已读记录，列表不会因调参而位移。
+- **随机模式（例外说明）**：每次从随机分类池（`pool:v1:cat=…:range=…`）随机洗牌抽取，分类与分页起点都是随机选择的，条数 = `min(count, 该池条数)`；当时间范围较窄或该分类样本少时，池条数本身就可能小于 count（如实测 `cs.MA + 近7天` 池仅 14 条），因此数量与内容天然随机，这是随机模式的预期行为。
+- **为你推荐**：候选池按画像 Top3 分类（排序拼接）缓存 100 条；每次请求本地重排（七维 + MMR + 理由 + 曝光更新）。仅当可推荐数=0 才等一次强制刷新，<limit 则触发后台刷新。
+- **检索**：池拉 100 条并本地 `fuzzyScore` 排序切片；改 `max` 不重拉（键去 max）。`total` 仍返回 API 的命中总数。
+- **随机**：池不变（按 cat+range 30 分钟，随机抽取）。
+- 池缓存仍沿用 §8 的 TTL/SWR/容量/LRU/single-flight 机制。
+
+### 9.3 显式「更新」与本地库模式（v0.4 起）
+
+> v0.3 的启动预热（`prewarm`）、浏览过半后台预取（`prefetchNext`）、未读枯竭自动刷池已全部**移除**：只要用户不点「更新」，应用就不发起任何 arXiv 拉取。
+
+- **读路径（纯本地）**：`getFeed` 调用 `cacheMod.readPayload(key)`（不联网、不刷新、忽略时间过期，只按容量 LRU），命中后本地切片/重排；没有该来源池时返回 `{items: [], needsUpdate: true, updatedAt: null}`，前端展示空态并引导点「更新」。返回 `updatedAt`（该池 `fetchedAt`）供前端显示“本地库 · 更新于 …”。
+- **写路径（仅显式更新）**：发现页「↻ 更新」→ `updateFeed(args)`：arXiv 渠道按当前来源构造 loader（`poolForRequest / foryouPool / randomPoolTask`，方法/任务用 `all:"名称"`、`paperId` 走热门池）→ `updatePool` 调 `cacheMod.cached(key, {load, force: true, freshTtl: LOCAL_TTL})` 覆盖池；同时 PwC 渠道 `pullPwcTrending(count)` 合并趋势论文入库；两者并行、互不阻塞（arXiv 失败但 PwC 成功仍返回并提示），并后台触发 `catalog.syncCatalog({force:false})`（TTL 内跳过）；再走 `getFeedPage` 本地切片/重排返回最新。按钮期间置 `updating` 状态防重复点击；成功后 `updatedAt` 更新与 toast 显示两渠道数量。
+- **检索**：提交「检索」本身是显式动作——本地池不存在时联网拉取并入库（`pool:v1:search:…` 不再随时间过期）；相同条件再检索直接读本地；新增「↻ 更新」按钮传 `force:true` 强制重拉。失败时保留已有结果并报错。
+- **随机模式**：浏览只从本地已有的 `pool:v1:cat=…:range=…` 随机池抽卡（没有则空态）；「更新」时随机选一个分类池拉最新 100 条覆盖后抽卡。
+- **容量与持久化**：本地库即缓存池（`data/cache`），条目不再按 24h 过期（`hardTtl` 改为极大值，仅按 `maxEntries=40` LRU 与 `papers` 5000 篇/32MB 容量淘汰或手动 `clearCache`；`pinned` 引用池如 `pool:v1:pwc:merged` 不参与淘汰）；`settings.cacheFreshMinutes`/SWR 等自动刷新路径在新模式下不会触发。Electron `before-quit` 仍会 `flushCacheNow()` 同步落盘。
+- **离线/免拉取**：任意次重启、切来源、改数量/范围、换一批均不会联网；只有点「更新」（或检索首次/更新）才占用 API 队列（串行 3s 规则不变）。
+
+### 9.4 研究领域 / 研究者扩展与自定义
+
+- **内置领域**扩到 27 个（原 12 个 + 语音与音频、3D 视觉、时间序列、推荐系统、信息检索、智能体、代码智能、模型效率、医学影像、AI for Science、具身智能、自动驾驶、视频生成、因果推断、隐私与可信）。
+- **顶会 36 个 + 期刊 12 个**分开列出（新增 WACV/BMVC/ACCV/MICCAI/EACL/COLING/ALT/KDD/WWW/SIGIR/WSDM/CIKM/RecSys/ICRA/IROS/CoRL/RSS/AAMAS/HRI/INTERSPEECH/ICASSP/MLSys 与 JMLR/TPAMI/IJCV/TMLR/TACL/TNNLS/TIP/JAIR/NMI/Science Robotics/Pattern Recognition/AIJ）；查询用 `co:`/`jr:` 多别名拼接，覆盖度取决于论文 comment/journal-ref。
+- **关键词动态领域** `libraryInsights()`：扫描 `cacheMod.listPapers()` 的本地库正文，用 `recommender.extractConcepts` 统计概念频次（`n≥2` 且非内置已覆盖），取 Top12 生成 `kw:<label>` 领域（查询式取 `recommender.CONCEPT_QUERIES`）；结果按论文池数量/60s 缓存（`state.insightCache`）。
+- **高频作者**：同一扫描统计作者出现次数（`n≥2`、排除内置），Top10 生成 `au:<name>` 研究者；`resolveAuthor` 构造 `au:"Last, First"` 查询。
+- **自定义**：`addCustomArea({name, query?})`（留空 → `all:"名称"`；填普通词 → 短语；含字段前缀/布尔 → 原样）与 `addCustomAuthor({name})`，存 `store.custom`；`getTaxonomy` 合并内置 + 动态 + 自定义并带 `dynamic/custom/count` 标记；ExplorePage 提供添加表单、徽标与自定义项 × 移除（调用后 `onChanged=loadTaxonomy` 刷新目录）。
+- 动态/自定义来源同样遵守本地库模式：首次点击进入为“本地库暂无内容”，点「更新」后拉取入池。
+
+### 9.5 历史：v0.3 后台预取与优先级（已移除）
+
+- 保留但暂不使用的设施：API 双车道 `apiLanes {high, low}` 与 `apiFetch(..., priority)`（串行 3s 不变，等待期间 high 可插队）；当前仅 high 路径被调用。
+- 曾实现的 `prewarm / ensurePoolWarm / triggerPoolPrefetch / prefetchNext`、启动 30s 宽限 `startupGraceSeconds` 在 v0.4 显式更新模式下不再触发（`cache.js` 中相关字段与逻辑保留以兼容旧数据）。
+
+### 9.4 缓存设计与池化设计的关系
+
+早期缓存设计把“一次查询的结果”当缓存单元（键含 count/range/max）；实现池化后缓存单元下沉为“候选池 + 论文正文池”。§8 的 TTL/淘汰/single-flight/回退等机制不变，收益是键空间更小（条目数即池数，40 条容量可存更多语义不同的池）、改参数零请求。
+
+### 9.5 实测记录（临时目录，测完已清理）
+
+| 场景 | 结果 |
+|---|---|
+| `getFeed(trending, count=5)` | miss，16.3–27.8s，5 条 |
+| 紧接 `count=12` | **fresh 0ms**，12 条，前缀一致 |
+| 看 5 条后再次 `count=5` | fresh 0–1ms，5 条，与已读重叠 0 |
+| `rangeDays=7` | fresh 0ms，5 条全部 1 天内 |
+| `search(diffusion…, max=4)` → `max=9` | miss 26–48s → **fresh 9–11ms**，9 条、分数降序 |
+| `foryou` 冷启动（复用 trending 池） | fresh 29–35ms，返回 5 条 |
+| `foryou` 暖画像首次 → count 8 | miss 14.5s → fresh 24ms，理由 `匹配主题：Agent / 因为收藏了 «…»` |
+| `prefetchNext(trending)` ×2 | 首次 `{ok:true}`，第二次 `{ok:false}`（冷却） |
+| 后台预取完成 | 30.3s 后 `misses` 2→3，`entries=3 papers=229` |
+| 进程重启后 trending | 磁盘池 fresh 命中，0 网络 |
+| 修改数量/范围稳定性（真实缓存副本，全池已读） | `count=30/50/100 → 30/50/100` 条；`count=30+近7天 → 30` 条；前缀 30⊂50、50⊂100、重复请求完全一致；`area=cv count=20 → 20` 条 |
+
+## 10. 下载与进度
+
+- 流式下载：`res.body.getReader()` 逐块累计 `got/total/pct`，写入 `state.progress[id]`，每 800ms 节流写盘；完成后 `Buffer.concat`、校验 `%PDF-`、写 `.pdf` 并记录 `path/bytes`。
+- 串行单线程队列 + 1.5s 间隔；`getDownloads` 对 downloading 项附带 `progress`；失败保留 error，可重试（再次点击/「重试失败」）。
+- **前端**：`DownloadTray`（右下角，1.2s 轮询，跨页面可见，点击跳「下载」页）与独立的 **「下载」页签**（`DownloadsPage.tsx`：状态标签、进度条、已下/总字节、失败原因+重试、保存位置、更改目录/恢复默认/打开目录；仅可见时轮询，有活动任务 1s、空闲 3s）。任务从有到无时顶部 toast 提示。下载管理不再放在「收藏」页。
+
+## 11. 测试与验证记录
+
+**已执行**
+
+- `node --check`（core/recommend/cache/main）、`npx tsc --noEmit`、`vite build` 全部通过。
+- 推荐模块离线脚本：冷启动跨领域交错（cs.CL/cs.CV/cs.LG/cs.RO…）；事件（含非法类型忽略）→ 稀疏画像 `RAG:33% Retrieval:25%` 等；暖启动排序、分类配额（cs.CL=3/6）、作者≤2、探索位 `explore=true` 且 `探索发现` 理由、`dislike` 过滤 + `muted=RAG`、`profileHash` 随收藏变化；共现图重复计入修复（`ingestedIds`）。
+- 缓存模块离线脚本：miss→fresh→stale(SWR)→fresh、`force`、force 失败回退 `network-error`、3 并发 single-flight 仅 1 次加载、maxEntries=5 时 6 条淘汰到 4 条（e1 被逐出、e6 仍 fresh）、重启磁盘恢复（loader 0 次）、损坏文件重建、`clearCache` 清空；`score/reasons/explore` 经过 `resolvePayload` 保留。
+- 启动宽限离线脚本：宽限期内 stale 返回 `grace:true / refreshing:false` 且 loader 调用次数不变（0 网络）；宽限过期后再访问触发一次后台刷新；旧 `feed:v1:` 遗留条目被清理、`pool:v1:` 保留；`startupNoFetch=false` 时无宽限、立即可刷新。
+- 真实接口（见 §9.5 表）：池化切片/本地过滤/已读排除/后台预取/推荐理由/缓存命中/磁盘复用 全部验证。
+- 历史功能：PDF 流式进度（50%→56% 单调）、文件 `%PDF-` 校验与大小、收藏/笔记、下载目录自定义与持久化（默认、中文嵌套路径、非法目录拒绝、重置）。
+- 无头 Chrome 截图验证过基本卡片界面（`preview.png`，引入推荐/缓存改动之前的版本）。
+
+**尚未验证 / 待补**
+
+- Electron 窗口内交互（理由条、徽标、不感兴趣滑出、下载托盘布局）未做可视化截图验证；需在 Electron 二进制可用后实操确认。
+- 完整指标（nDCG/CTR 等）无真实用户数据，需上线后按 §7.5 采集与 A/B。
+- 下载并发（设计中的方案 A）、请求取消（AbortController）、代理 Agent 进程级复用尚未实现。
+
+## 12. 已知限制与后续路线
+
+1. **连接复用**：代理模式下每次 `httpGet` 新建 `ProxyAgent`，可改为进程级/请求池复用（预计每请求省 0.1–0.5s）。
+2. **优先级取消**：用户快速切换筛选时，低优先级预取与在途请求缺少 `AbortController` 取消；可加请求代号（generation）丢弃过期结果并取消任务。
+3. **推荐增强**：接入 Semantic Scholar/OpenAlex 补引用数与质量分、向量模型增强语义；曝光公平的 UCB 可细化到主题级；可选“探索度滑块”。
+4. **缓存设置**：`settings.cacheMaxEntries`/`cacheEnabled` 已有后端支持，界面暂无入口（可在 `store.json` 手改）；`settings.feedCount` 等偏好目前在前端 `localStorage`。
+5. **导出与多端**：收藏导出（BibTeX/TXT/CSV）目前为前端 Blob 下载；没有云同步（本地优先）。
+6. **API 合规红线**：任何情况下不要对 export API 开多路并发；下载并发若启用也需保持独立队列与间隔。

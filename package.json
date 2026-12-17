@@ -1,0 +1,31 @@
+{
+  "name": "arxiv-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "arXiv 论文助手 · Electron + React + TypeScript 桌面版（模仿 Codex 桌面端技术栈）",
+  "main": "electron/main.js",
+  "scripts": {
+    "build": "vite build",
+    "start": "electron .",
+    "smoke": "electron . --smoke",
+    "preview": "node server.js",
+    "diag:net": "node scripts/net-diag.mjs"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.12.1",
+    "katex": "^0.16.11",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "undici": "^8.14.1"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

@@ -1,0 +1,97 @@
+// 统一调用层：Electron 下走 preload 暴露的 IPC，浏览器预览下走本地 /api/core
+import type { CacheMeta } from './types';
+
+interface Bridge {
+  invoke: <T>(m: string, a: unknown[]) => Promise<T>;
+  pickDirectory?: () => Promise<string | null>;
+  setTitleBarTheme?: (theme: 'light' | 'dark') => Promise<unknown>;
+}
+
+// Electron 环境标记（隐藏系统标题栏后用于拖拽区/窗口按钮避让样式）
+if ((window as unknown as { papertok?: Bridge }).papertok?.invoke) {
+  document.documentElement.dataset.electron = '1';
+}
+
+// 同步窗口按钮覆盖层配色（非 Electron 预览环境为空操作）
+export function setTitleBarTheme(theme: 'light' | 'dark'): void {
+  const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+  if (bridge?.setTitleBarTheme) bridge.setTitleBarTheme(theme).catch(() => {});
+}
+
+export async function call<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
+  const w = window as unknown as { papertok?: Bridge };
+  if (w.papertok?.invoke) return w.papertok.invoke<T>(method, args);
+  const res = await fetch('/api/core', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method, args }),
+  });
+  let data: { result?: T; error?: string } = {};
+  try {
+    data = await res.json();
+  } catch {
+    /* ignore */
+  }
+  if (!res.ok) throw new Error(data.error || `请求失败 HTTP ${res.status}`);
+  return data.result as T;
+}
+
+// 行为埋点（推荐系统的反馈信号）：失败静默，不阻塞交互
+export function track(type: string, payload: Record<string, unknown> = {}): void {
+  call('trackEvent', { type, ...payload }).catch(() => {});
+}
+
+// 缓存状态徽标文案（配合缓存方案的 cache 元信息）
+function fmtAge(ms?: number): string {
+  const s = Math.max(0, Math.round((ms || 0) / 1000));
+  if (s < 60) return `${s} 秒`;
+  if (s < 3600) return `${Math.round(s / 60)} 分钟`;
+  return `${(s / 3600).toFixed(1)} 小时`;
+}
+
+export function cacheBadgeText(c?: CacheMeta | null): string {
+  if (!c) return '';
+  if (c.status === 'fresh') return `本地库 · 更新于 ${fmtAge(c.ageMs)}前`;
+  if (c.status === 'miss') return '已从 arXiv 更新到最新';
+  if (c.status === 'stale') {
+    if (c.grace) return `⚡ 本地缓存 · ${fmtAge(c.ageMs)}前`;
+    return c.staleReason === 'network-error' ? `⚠ 网络异常 · 显示 ${fmtAge(c.ageMs)}前的本地缓存` : `⏳ ${fmtAge(c.ageMs)}前缓存 · 后台更新中…`;
+  }
+  return '';
+}
+
+// 选择文件夹：Electron 弹系统对话框；预览模式退化为输入绝对路径
+export async function pickDirectory(currentDir: string): Promise<string | null> {
+  const w = window as unknown as { papertok?: Bridge };
+  if (w.papertok?.pickDirectory) return w.papertok.pickDirectory();
+  const input = window.prompt('输入 PDF 下载目录的绝对路径（留空取消）：', currentDir || '');
+  if (input === null) return null;
+  const trimmed = input.trim();
+  return trimmed ? trimmed : null;
+}
+
+export function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function fmtDate(s: string): string {
+  return s ? s.slice(0, 10) : '';
+}
+
+export function authorsLine(authors: string[] | undefined, max = 5): string {
+  const a = authors || [];
+  if (!a.length) return '作者未知';
+  return a.length > max ? `${a.slice(0, max).join(', ')} 等 ${a.length} 人` : a.join(', ');
+}
+
+// 作者名 → arXiv 作者检索式（与 core 的 authorQuery 保持一致：au:"Last, First"）
+export function authorSearchQuery(name: string): string {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `au:"${parts.slice(-1)[0]}, ${parts.slice(0, -1).join(' ')}"`;
+  return `au:"${parts.join(' ')}"`;
+}
+
+// 关键词 → arXiv 全字段短语检索式
+export function keywordSearchQuery(kw: string): string {
+  return `all:"${String(kw || '').replace(/"/g, '').trim()}"`;
+}
