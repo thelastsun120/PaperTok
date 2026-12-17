@@ -10,7 +10,9 @@
     "start": "electron .",
     "smoke": "electron . --smoke",
     "preview": "node server.js",
-    "diag:net": "node scripts/net-diag.mjs"
+    "diag:net": "node scripts/net-diag.mjs",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.1",
@@ -25,7 +27,71 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
+  },
+  "build": {
+    "appId": "com.papertok.app",
+    "productName": "PaperTok · arXiv 论文速览",
+    "copyright": "Copyright © 2026 PaperTok",
+    "directories": {
+      "app": ".",
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraMetadata": {
+      "main": "electron/main.js"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "PaperTok-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PaperTok · arXiv 论文速览"
+    },
+    "portable": {
+      "artifactName": "PaperTok-Portable-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["x64", "arm64"]
+        }
+      ],
+      "artifactName": "PaperTok-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": ["x64"]
+        },
+        {
+          "target": "deb",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "PaperTok-${version}-${arch}.${ext}"
+    }
   }
 }
