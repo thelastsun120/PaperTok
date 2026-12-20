@@ -376,19 +376,19 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
       cycledNoticeRef.current = false;
       listRef.current?.scrollTo({ top: 0 });
       const pwcPart = res.pwcMerged ? `，Papers with Code 合并 ${res.pwcMerged} 篇` : '';
-      const localTotal = res.totalLocal || 0;
-      const localPart = localTotal ? `，本地库共 ${localTotal} 篇` : '';
+      const removedPart = res.removedPapers ? `，回收 ${res.removedPapers} 篇` : '';
+      const localPart = `，新增 ${res.addedPapers ?? 0} 篇${removedPart}，数据库共 ${res.libraryTotal ?? res.totalLocal ?? 0} 篇`;
       if (res.primarySource === 'pwc') {
         const sourceTotal = res.pwcTotal ? `，来源共 ${res.pwcTotal} 篇` : '';
-        toast(`已从 Papers with Code 更新到本地库（拉取 ${res.pwcMerged || 0} 篇${sourceTotal}）`);
+        toast(`已从 Papers with Code 更新到本地库（拉取 ${res.pwcMerged || 0} 篇${sourceTotal}）${localPart}`);
       } else if (res.pwcFallback) {
         toast(`Papers with Code 更新失败：${res.pwcError || '未知原因'}；已回退 arXiv 拉取${localPart}`, 'warn');
       } else if (res.arxivError) {
-        toast(`arXiv 更新失败：${res.arxivError}；Papers with Code 已合并 ${res.pwcMerged || 0} 篇`, 'warn');
+        toast(`arXiv 更新失败：${res.arxivError}；Papers with Code 已合并 ${res.pwcMerged || 0} 篇${localPart}`, 'warn');
       } else if (res.pwcError) {
-        toast(`已从 arXiv 更新（拉取 ${pullSize} 篇）${pwcPart}${localPart}；Papers with Code 未合并：${res.pwcError}`, 'warn');
+        toast(`已从 arXiv 更新（每页 ${pullSize} 篇）${pwcPart}${localPart}；Papers with Code 未合并：${res.pwcError}`, 'warn');
       } else {
-        toast(`已更新到本地库：arXiv 拉取 ${pullSize} 篇${pwcPart}${localPart}`);
+        toast(`已更新到本地库，arXiv 每页 ${pullSize} 篇${pwcPart}${localPart}`);
       }
     } catch (e) {
       const msg = errMsg(e);
@@ -558,8 +558,8 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
       </div>
 
       <div className="feed-opts">
-        <label title={pwcPrimary ? '每次点击「↻ 更新」从 Papers with Code 拉入本地库的论文数量（失败时回退 arXiv）' : '每次点击「↻ 更新」从 arXiv 拉入本地库的论文数量'}>
-          更新拉取
+        <label title={pwcPrimary ? '每次点击「↻ 更新」从 Papers with Code 拉入本地库的论文数量（失败时回退 arXiv）' : 'arXiv 每页数量，更新时刷新最新页并继续拉取一页历史论文'}>
+          每页拉取
           <select value={pullSize} onChange={(e) => changePullSize(Number(e.target.value))}>
             {PULL_COUNTS.map((c) => (
               <option key={c} value={c}>
@@ -619,7 +619,9 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
             </div>
           ) : (
             <span>
-              推荐依据：{profile.topConcepts.slice(0, 3).map((c) => `${c.label} `)}
+              推荐依据：{profile.topKeywords?.length
+                ? profile.topKeywords.slice(0, 3).join(' · ')
+                : profile.topConcepts.slice(0, 3).map((c) => c.label).join(' · ')}
               {profile.topCats.length > 0 && <span>｜ 偏好 {profile.topCats.map((c) => c.cat).join(' / ')} ｜ </span>}
               基于 <b>{profile.signals}</b> 次互动 · 探索位 {Math.round(profile.exploreRatio * 100)}%
             </span>

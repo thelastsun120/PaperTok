@@ -7,6 +7,8 @@ import * as recommender from './recommend.js';
 import * as cacheMod from './cache.js';
 import * as pwcMod from './pwc.js';
 import * as catalogMod from './catalog.js';
+import { openStorage } from './storage.js';
+import { fetchFeedPages, mergeFeedPapers } from './feed-sync.js';
 
 const API_URL = 'https://export.arxiv.org/api/query';
 const UA = 'PaperTok/0.1 (academic research; contact: you@example.com)';
@@ -130,6 +132,7 @@ const VALID_SORT = new Set(['relevance', 'submittedDate', 'lastUpdatedDate']);
 
 // ---------------------------------------------------------------- 状态
 let dataDir = '';
+let storage = null;
 let store = { favorites: {}, folders: {}, history: [], downloads: {}, settings: {}, custom: { areas: [], authors: [] } };
 const state = { lastApi: 0, queue: [], downloading: false, progress: {}, insightCache: null };
 
@@ -138,45 +141,54 @@ const nowIso = () => new Date().toISOString();
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 // ---------------------------------------------------------------- 持久化
-function storePath() { return path.join(dataDir, 'store.json'); }
 function loadStore() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf8'));
-    store = {
-      favorites: raw.favorites || {},
-      folders: raw.folders && typeof raw.folders === 'object' && !Array.isArray(raw.folders) ? raw.folders : {},
-      history: Array.isArray(raw.history) ? raw.history : [],
-      downloads: raw.downloads || {},
-      settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : {},
-      recommend: raw.recommend && typeof raw.recommend === 'object' ? raw.recommend : {},
-      custom: raw.custom && typeof raw.custom === 'object' ? { areas: Array.isArray(raw.custom.areas) ? raw.custom.areas : [], authors: Array.isArray(raw.custom.authors) ? raw.custom.authors : [] } : { areas: [], authors: [] },
-    };
-  } catch { /* 首次运行：空库 */ }
+  const raw = storage.readStore();
+  store = {
+    favorites: raw.favorites || {},
+    folders: raw.folders && typeof raw.folders === 'object' && !Array.isArray(raw.folders) ? raw.folders : {},
+    history: Array.isArray(raw.history) ? raw.history : [],
+    downloads: raw.downloads || {},
+    settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : {},
+    recommend: raw.recommend && typeof raw.recommend === 'object' ? raw.recommend : {},
+    custom: raw.custom && typeof raw.custom === 'object' ? { areas: Array.isArray(raw.custom.areas) ? raw.custom.areas : [], authors: Array.isArray(raw.custom.authors) ? raw.custom.authors : [] } : { areas: [], authors: [] },
+  };
 }
 function saveStore() {
   try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const tmp = storePath() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(store));
-    fs.renameSync(tmp, storePath());
-  } catch { /* 忽略偶发写失败 */ }
+    storage.writeStore(store);
+  } catch (error) {
+    loadStore();
+    throw error;
+  }
 }
 
 export function init(dir) {
+  if (storage) cacheMod.flushNow();
   dataDir = dir;
   fs.mkdirSync(dataDir, { recursive: true });
+  storage = openStorage(dataDir);
   loadStore();
   // 推荐模块：初始化共现图（从已保存的论文特征重建）
-  recommender.initRecommend({ getStore: () => store, save: () => saveStore() });
-  // 两级缓存/本地库：L1 内存 + L2 磁盘 data/cache/；本地库模式不在启动阶段联网（只有用户点「更新」才拉取）
+  recommender.initRecommend({
+    getStore: () => store,
+    save: () => saveStore(),
+    recall: (terms, ids, limit) => {
+      cacheMod.flushNow();
+      return storage.recall(terms, ids, limit);
+    },
+  });
+  // 两级缓存/本地库：L1 内存 + L2 SQLite；只有显式更新才联网。
   cacheMod.initCache({ dataDir, getSettings: () => store.settings || {} });
   // Papers with Code 数据源：复用核心多线路 httpGet（系统/环境代理/直连）
   pwcMod.initPwc({ httpGet: (url, timeoutMs) => httpGet(url, timeoutMs), getSettings: () => store.settings || {} });
   // Papers with Code 目录快照（方法库 / 任务库 / 会议 / Trending）：只读本地文件，显式同步才联网
   catalogMod.initCatalog({ dataDir, getSettings: () => store.settings || {} });
-  // 上次未完成/失败的下载重置为排队状态
+  // 从持久化状态恢复未完成队列。
   for (const rec of Object.values(store.downloads)) {
-    if (rec && rec.status === 'downloading') { rec.status = 'queued'; state.queue.push(rec); }
+    if (rec && (rec.status === 'downloading' || rec.status === 'queued')) {
+      rec.status = 'queued';
+      if (!state.queue.some((job) => job.id === rec.id)) state.queue.push(rec);
+    }
   }
   processDownloads();
 }
@@ -503,13 +515,13 @@ async function pumpApi() {
   }
 }
 
-function apiFetch(query, max = 30, sortBy = 'submittedDate', sortOrder = 'descending', priority = 'high') {
+function apiFetch(query, max = 30, sortBy = 'submittedDate', sortOrder = 'descending', priority = 'high', start = 0) {
   if (!VALID_SORT.has(sortBy)) sortBy = 'submittedDate';
-  return scheduleApi(() => doApiFetch(query, max, sortBy, sortOrder), priority);
+  return scheduleApi(() => doApiFetch(query, max, sortBy, sortOrder, start), priority);
 }
 
-async function doApiFetch(query, max, sortBy, sortOrder) {
-  const qs = new URLSearchParams({ search_query: query, start: '0', max_results: String(Math.max(1, Math.min(Number(max) || 30, 100))), sortBy, sortOrder });
+async function doApiFetch(query, max, sortBy, sortOrder, start = 0) {
+  const qs = new URLSearchParams({ search_query: query, start: String(start), max_results: String(Math.max(1, Math.min(Number(max) || 30, 100))), sortBy, sortOrder });
   const url = `${API_URL}?${qs.toString()}`;
   // 单次「更新」总预算：最多 3 次尝试 / 150s 内必须给出结果或失败原因，不再无上限等待
   const ATTEMPTS = 3;
@@ -676,10 +688,18 @@ function hotScore(p) {
   return s;
 }
 
+async function fetchUpdate(query, size, priority) {
+  const progress = storage.readRecords('sync.arxiv')[query];
+  return fetchFeedPages({
+    query, size, progress,
+    fetchPage: (expression, count, start) => apiFetch(expression, count, 'submittedDate', 'descending', priority, start),
+  });
+}
+
 async function fetchTrending(priority = 'high', size = 100) {
   const n = Math.max(1, Math.min(Number(size) || 100, 100));
-  const res = await apiFetch('cat:cs.AI OR cat:cs.CL OR cat:cs.CV OR cat:cs.LG OR cat:cs.RO', n, 'submittedDate', 'descending', priority);
-  return res.items.map((p) => ({ ...p, hot: Math.round(hotScore(p) * 100) / 100 })).sort((a, b) => b.hot - a.hot);
+  const res = await fetchUpdate('cat:cs.AI OR cat:cs.CL OR cat:cs.CV OR cat:cs.LG OR cat:cs.RO', n, priority);
+  return { ...res, items: res.items.map((p) => ({ ...p, hot: Math.round(hotScore(p) * 100) / 100 })).sort((a, b) => b.hot - a.hot) };
 }
 
 // 仅「更新」时调用：随机分类 + 随机时间偏移拉取指定数量
@@ -720,35 +740,35 @@ function randomLocal(limit, days) {
 }
 
 // ---------------------------------------------------------------- 池化（本地库）
-// 把「热门 / 领域 / 会议·期刊 / 学者」请求归一到同一个底层候选池（最多 100 条，不含条数与时间范围）
+// 把「热门 / 领域 / 会议·期刊 / 学者」请求归一到同一个底层候选池（分页累积，不含每页条数与时间范围）
 function poolForRequest({ areaId, venueId, authorId, methodId, taskId } = {}, size = 100) {
   const n = Math.max(1, Math.min(Number(size) || 100, 100));
   if (methodId) {
     const method = resolveMethod(methodId);
     return {
       key: `pool:v1:method=${method.slug}`,
-      load: (prio) => apiFetch(method.query, n, 'submittedDate', 'descending', prio).then((r) => ({ label: '', items: r.items })),
+      load: (prio) => fetchUpdate(method.query, n, prio).then((r) => ({ ...r, label: '', items: r.items })),
     };
   }
   if (taskId) {
     const task = resolveTask(taskId);
     return {
       key: `pool:v1:task=${task.slug}`,
-      load: (prio) => apiFetch(task.query, n, 'submittedDate', 'descending', prio).then((r) => ({ label: '', items: r.items })),
+      load: (prio) => fetchUpdate(task.query, n, prio).then((r) => ({ ...r, label: '', items: r.items })),
     };
   }
   const area = areaId ? resolveArea(areaId) : null;
   if (area) {
     return {
       key: `pool:v1:area=${area.id}`,
-      load: (prio) => apiFetch(area.query, n, 'submittedDate', 'descending', prio).then((r) => ({ label: '', items: r.items })),
+      load: (prio) => fetchUpdate(area.query, n, prio).then((r) => ({ ...r, label: '', items: r.items })),
     };
   }
   const venue = venueId ? resolveVenue(venueId) : null;
   if (venue) {
     return {
       key: `pool:v1:venue=${venue.id}`,
-      load: (prio) => apiFetch(venue.query, n, 'submittedDate', 'descending', prio).then((r) => ({ label: '', items: r.items })),
+      load: (prio) => fetchUpdate(venue.query, n, prio).then((r) => ({ ...r, label: '', items: r.items })),
     };
   }
   const author = authorId ? resolveAuthor(authorId) : null;
@@ -756,14 +776,14 @@ function poolForRequest({ areaId, venueId, authorId, methodId, taskId } = {}, si
     return {
       key: `pool:v1:author=${author.id}`,
       load: async (prio) => {
-        const r = await apiFetch(author.query, n, 'submittedDate', 'descending', prio);
-        return { label: '', items: r.items.slice().sort((a, b) => hotScore(b) - hotScore(a)) };
+        const r = await fetchUpdate(author.query, n, prio);
+        return { ...r, label: '', items: r.items.slice().sort((a, b) => hotScore(b) - hotScore(a)) };
       },
     };
   }
   return {
     key: 'pool:v1:trending',
-    load: (prio) => fetchTrending(prio, n).then((items) => ({ label: '', items })),
+    load: (prio) => fetchTrending(prio, n).then((result) => ({ ...result, label: '' })),
   };
 }
 
@@ -777,7 +797,7 @@ function foryouPool(cats, size = 100) {
   const q = cats.length ? cats.map((c) => `cat:${c}`).join(' OR ') : 'cat:cs.AI';
   return {
     key,
-    load: (prio) => apiFetch(q, n, 'submittedDate', 'descending', prio).then((r) => ({ label: '', items: r.items })),
+    load: (prio) => fetchUpdate(q, n, prio).then((r) => ({ ...r, label: '', items: r.items })),
   };
 }
 
@@ -802,13 +822,13 @@ function sessionPool(session = {}, size = 100) {
   return {
     key,
     load: async (prio) => {
-      const r = await apiFetch(q, n, 'submittedDate', 'descending', prio);
+      const r = await fetchUpdate(q, n, prio);
       if (type) {
         // 本地再按解析出的报告类型严格过滤；若一条都没识别出来则退回原始结果，避免空白
         const typed = r.items.filter((p) => p.report_type === type);
-        if (typed.length) return { label: '', items: typed };
+        if (typed.length) return { ...r, label: '', items: typed };
       }
-      return { label: '', items: r.items };
+      return { ...r, label: '', items: r.items };
     },
   };
 }
@@ -951,12 +971,21 @@ export function getPwcStatus() {
   };
 }
 
-// 显式「更新」：绕过本地库向 arXiv 拉取最新一批并覆盖对应池；失败抛错且保持本地旧数据不动
+// 显式更新合并最新页和历史分页，成功落盘后提交同步游标。
 // 失败时把底层原因（超时 / 429 限流 / 连接被重置 / 代理不可达）透传给界面，不再笼统显示“网络异常”
 async function updatePool(key, loader) {
   let res;
+  let syncProgress;
   try {
-    res = await cacheMod.cached(key, { freshTtl: LOCAL_TTL, load: loader, force: true });
+    res = await cacheMod.cached(key, {
+      freshTtl: LOCAL_TTL, force: true,
+      load: async () => {
+        const incoming = await loader();
+        syncProgress = incoming.syncProgress;
+        const previous = cacheMod.readPayload(key)?.payload.items || [];
+        return { ...incoming, items: mergeFeedPapers(previous, incoming.items) };
+      },
+    });
   } catch (e) {
     throw new Error(`更新失败：${e?.message || '网络异常'}（已保留本地库原有内容，可稍后重试）`);
   }
@@ -964,6 +993,14 @@ async function updatePool(key, loader) {
     const raw = res.cacheMeta.lastError || '';
     const reason = raw ? raw.replace(/^Error:\s*/i, '') : '网络异常';
     throw new Error(`更新失败：${reason}（已保留本地库原有内容，可稍后重试）`);
+  }
+  cacheMod.flushNow();
+  if (syncProgress && cacheMod.getCacheStats().enabled) {
+    storage.transaction(() => {
+      const progress = storage.readRecords('sync.arxiv');
+      progress[syncProgress.query] = syncProgress;
+      storage.syncRecords('sync.arxiv', progress);
+    });
   }
 }
 
@@ -1633,7 +1670,20 @@ export async function getFeed({ mode = 'trending', areaId = null, venueId = null
 // 显式「更新」：用户点击按钮才调用——并行从 arXiv（当前来源）与 Papers with Code（趋势列表）拉取
 // 两个渠道都按 arxiv_id 合并写入同一本地库，再返回第一页本地推荐流；任一渠道失败不影响另一渠道入库
 // 同时后台刷新 PwC 目录快照（方法/任务/会议/趋势，带 TTL；失败保留旧目录，不影响更新结果）
-export async function updateFeed({ mode = 'trending', areaId = null, venueId = null, authorId = null, methodId = null, taskId = null, paperId = null, session = null, count = 30, rangeDays = 0 } = {}) {
+export async function updateFeed(args = {}) {
+  const before = new Set(cacheMod.listPapers().map((paper) => paper.arxiv_id));
+  const result = await performFeedUpdate(args);
+  cacheMod.flushNow();
+  const after = new Set(cacheMod.listPapers().map((paper) => paper.arxiv_id));
+  return {
+    ...result,
+    libraryTotal: after.size,
+    addedPapers: [...after].filter((id) => !before.has(id)).length,
+    removedPapers: [...before].filter((id) => !after.has(id)).length,
+  };
+}
+
+async function performFeedUpdate({ mode = 'trending', areaId = null, venueId = null, authorId = null, methodId = null, taskId = null, paperId = null, session = null, count = 30, rangeDays = 0 } = {}) {
   const pullSize = Math.max(10, Math.min(Number(count) || 100, 100));
   const days = Math.max(0, Number(rangeDays) || 0);
   // 目录快照后台同步（不阻塞更新返回）
@@ -1707,7 +1757,7 @@ export async function updateFeed({ mode = 'trending', areaId = null, venueId = n
     arxivErr = e;
   }
   const pwc = await pwcTask;
-  if (arxivErr && !pwc.ok) throw arxivErr;
+  if (arxivErr && (!pwc.ok || !pwc.merged)) throw arxivErr;
   if (arxivErr) {
     // arXiv 失败但 PwC 已合并入库：返回本地最新第一页并携带 arxivError 供界面提示
     const base = await getFeedPage({ mode, areaId, venueId, authorId, methodId, taskId, paperId, session, limit: 20, rangeDays: days });

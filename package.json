@@ -9,6 +9,7 @@
     "build": "vite build",
     "start": "electron .",
     "smoke": "electron . --smoke",
+    "test": "node --test tests/*.test.mjs",
     "preview": "node server.js",
     "diag:net": "node scripts/net-diag.mjs",
     "pack": "electron-builder --dir",
@@ -16,7 +17,7 @@
   },
   "dependencies": {
     "fast-xml-parser": "^5.12.1",
-    "katex": "^0.16.11",
+    "katex": "^0.16.47",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "undici": "^8.14.1"
@@ -26,9 +27,9 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4"
   },
   "build": {
@@ -51,11 +52,15 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "PaperTok-Setup-${version}.${ext}"
@@ -75,7 +80,10 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["x64", "arm64"]
+          "arch": [
+            "x64",
+            "arm64"
+          ]
         }
       ],
       "artifactName": "PaperTok-${version}-${arch}.${ext}"
@@ -84,11 +92,15 @@
       "target": [
         {
           "target": "AppImage",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "deb",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "PaperTok-${version}-${arch}.${ext}"

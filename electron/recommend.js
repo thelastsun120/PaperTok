@@ -1,8 +1,10 @@
 // 个性化推荐模块（纯函数式内部实现，依赖 core 注入的 store 访问器）
-// 组成：概念词表 → 行为事件与画像 → 概念共现图(PMI 扩散) → 七维打分 → MMR 多样性重排 → 推荐理由
+// 组成：Rocchio 反馈画像 → SQLite BM25 召回 → 内容加权打分 → MMR 多样性重排。
+import { cosine, rocchioVector, textVector } from './lexical.js';
+
 const DAY = 86400000;
 const HOUR = 3600000;
-const TAU_LONG = 14 * DAY; // 长期兴趣半衰期 14 天
+const TAU_LONG = 14 * DAY; // 长期兴趣衰减时间常数 14 天
 const TAU_SHORT = 2 * HOUR; // 短期会话意图 2 小时
 
 // 事件 → 强度（与设计文档一致；view 由停留时长另行计算）
@@ -77,10 +79,11 @@ export const CONCEPT_QUERIES = {
 const HOT_WORDS = ['agent', 'llm', 'large language model', 'diffusion', 'reasoning', 'multimodal', 'rag', 'retrieval-augmented', 'transformer', 'reinforcement learning', 'benchmark', 'alignment', 'vision-language', 'world model'];
 
 // 七维权重（合计 1.0）
-const WEIGHTS = { rel: 0.35, graph: 0.15, fresh: 0.12, hot: 0.1, quality: 0.08, novelty: 0.1, explore: 0.1 };
+const WEIGHTS = { rel: 0.65, graph: 0.05, fresh: 0.1, hot: 0.03, quality: 0.02, novelty: 0.05, explore: 0.1 };
 
 let getStoreFn = null;
 let saveFn = () => {};
+let recallFn = () => [];
 let graph = { df: new Map(), pairs: new Map(), total: 0 };
 const ingestedIds = new Set(); // 已计入共现图的论文（同一篇重复打分不重复计入）
 
@@ -136,6 +139,7 @@ export function paperFeatures(paper = {}) {
     primary: paper.primary_category || (paper.categories || [])[0] || '',
     au: authors.slice(0, 2),
     pub: paper.published || '',
+    terms: textVector(paper),
   };
 }
 
@@ -169,7 +173,7 @@ function pmi(a, b) {
 // 把候选论文特征写入特征库（带容量上限，同时更新共现图），返回本次是否为新入库
 function rememberFeature(paperId, feat) {
   const rec = ensureRec();
-  rec.papers[paperId] = { c: feat.c, cats: feat.cats, primary: feat.primary, au: feat.au, t: feat.t, pub: feat.pub, ts: Date.now() };
+  rec.papers[paperId] = { ...feat, ts: Date.now() };
   if (!ingestedIds.has(paperId)) {
     ingestedIds.add(paperId);
     ingestPaperFeature(feat);
@@ -181,9 +185,10 @@ function rememberFeature(paperId, feat) {
   }
 }
 
-export function initRecommend({ getStore, save }) {
+export function initRecommend({ getStore, save, recall }) {
   getStoreFn = getStore;
   saveFn = save || (() => {});
+  recallFn = recall || (() => []);
   graph = { df: new Map(), pairs: new Map(), total: 0 };
   ingestedIds.clear();
   const rec = ensureRec();
@@ -209,6 +214,7 @@ export function trackEvent(evt = {}) {
     e.primary = feat.primary;
     e.au = feat.au;
     e.title = feat.t;
+    e.terms = feat.terms;
     rememberFeature(paper.arxiv_id, feat);
   }
   if (type === 'view') e.dwellMs = Math.max(0, Math.round(Number(evt.dwellMs) || 0));
@@ -227,6 +233,48 @@ export function trackEvent(evt = {}) {
 }
 
 // ---------------------------------------------------------------- 画像构建
+function eventStrength(event) {
+  if (event.type !== 'view') return EVENT_WEIGHTS[event.type] ?? 0;
+  const dwell = Number(event.dwellMs) || 0;
+  return dwell >= 2000 ? Math.min(dwell / 30000, 2) : -0.5;
+}
+
+function eventDecay(event, now) {
+  const age = Math.max(0, now - (Number(event.t) || now));
+  return Math.exp(-age / TAU_LONG) + 1.5 * Math.exp(-age / TAU_SHORT);
+}
+
+function buildKeywordProfile(s, events, now) {
+  const seeds = [];
+  const positive = [];
+  const negative = [];
+  for (const event of events) {
+    const base = eventStrength(event);
+    if (!base) continue;
+    const weight = Math.abs(base) * eventDecay(event, now);
+    if (event.type === 'search' || event.type === 'area_pick') {
+      const title = event.type === 'search' ? event.q : (AREA_SEEDS[event.areaId]?.concepts || []).join(' ');
+      const terms = textVector({ title });
+      if (terms.length) seeds.push({ terms, weight });
+      continue;
+    }
+    // 历史事件缺少词向量时，从已有特征、标题与概念恢复。
+    const terms = event.terms || s.recommend?.papers?.[event.id]?.terms
+      || textVector({ title: event.title || '', tags: (event.c || []).map(([label]) => label) });
+    if (terms.length) (base > 0 ? positive : negative).push({ terms, weight });
+    if (event.type === 'note' && event.note) {
+      positive.push({ terms: textVector({ title: event.note }), weight: weight * 0.5 });
+    }
+  }
+  const recordedSaves = new Set(events.filter((event) => event.type === 'save').map((event) => event.id));
+  for (const favorite of Object.values(s.favorites || {})) {
+    if (!favorite?.paper || recordedSaves.has(favorite.paper.arxiv_id)) continue;
+    const age = Math.max(0, now - (Date.parse(favorite.savedAt || '') || now));
+    positive.push({ terms: textVector(favorite.paper), weight: EVENT_WEIGHTS.save * Math.exp(-age / TAU_LONG) });
+  }
+  return rocchioVector(seeds, positive, negative);
+}
+
 export function buildProfile() {
   const s = store();
   const rec = ensureRec();
@@ -252,17 +300,10 @@ export function buildProfile() {
   const savedEventIds = new Set(events.filter((e) => e.type === 'save' && e.id).map((e) => e.id));
 
   for (const e of events) {
-    let base;
-    if (e.type === 'view') {
-      const d = Number(e.dwellMs) || 0;
-      base = d >= 2000 ? Math.min(d / 30000, 2) : -0.5; // 停留 ≥2s 计正分，快速跳过轻微负分
-    } else {
-      base = EVENT_WEIGHTS[e.type] ?? 0;
-    }
+    const base = eventStrength(e);
     if (!base) continue;
     if (base > 0) signals += 1;
-    const age = Math.max(0, now - (Number(e.t) || now));
-    const w = base * Math.exp(-age / TAU_LONG) + base * Math.exp(-age / TAU_SHORT) * 1.5;
+    const w = base * eventDecay(e, now);
     if (e.type === 'search') {
       for (const [label] of extractConcepts({ title: e.q || '' })) add(cMap, label, w);
     } else if (e.type === 'area_pick') {
@@ -352,9 +393,10 @@ export function buildProfile() {
 
   const stage = signals <= 0 ? 'cold' : signals < 5 ? 'sparse' : 'rich';
   const exploreRatio = stage === 'rich' ? 0.1 : 0.3;
+  const lexical = buildKeywordProfile(s, events, now);
   return {
     stage, signals, exploreRatio, muted, cUnit, cShare, cSpread, cMap, catMap, auMap,
-    maxCat, maxAu, topConcepts, topCats, topAuthors, recent,
+    maxCat, maxAu, topConcepts, topCats, topAuthors, recent, lexical,
   };
 }
 
@@ -366,6 +408,8 @@ export function profileSummary(profile) {
     topConcepts: profile.topConcepts.map(([label, share]) => ({ label, share: Math.round(share * 100) })),
     topCats: profile.topCats.map(([cat, share]) => ({ cat, share: Math.round(share * 100) })),
     topAuthors: profile.topAuthors,
+    algorithm: 'bm25-rocchio-mmr',
+    topKeywords: [...profile.lexical.keys()].slice(0, 8),
   };
 }
 
@@ -382,6 +426,7 @@ export function profileHash(profile) {
     favIds,
     profile.topCats.map(([c]) => c).join(','),
     profile.topConcepts.map(([c]) => c).join(','),
+    [...profile.lexical].slice(0, 24).map(([term, weight]) => `${term}:${weight.toFixed(3)}`).join(','),
   ].join('|');
   let h = 5381;
   for (let i = 0; i < payload.length; i++) h = ((h << 5) + h + payload.charCodeAt(i)) >>> 0;
@@ -446,7 +491,21 @@ export function rankForYou(candidates, limit, profile) {
   for (const p of candidates || []) {
     if (p && p.arxiv_id && !uniq.has(p.arxiv_id)) uniq.set(p.arxiv_id, p);
   }
-  const pool = [...uniq.values()].filter((p) => !seen.has(p.arxiv_id));
+  let pool = [...uniq.values()].filter((p) => !seen.has(p.arxiv_id));
+  const lexical = profile.lexical || new Map();
+  const budget = Math.min(600, Math.max(200, limit * 20));
+  const matches = lexical.size ? recallFn([...lexical.keys()].slice(0, 24), pool.map((paper) => paper.arxiv_id), budget) : [];
+  const bestBm25 = Math.max(0, ...matches.map((match) => -match.rank));
+  const bm25Scores = new Map(matches.map((match) => [match.id, bestBm25 ? -match.rank / bestBm25 : 0]));
+  if (profile.stage !== 'cold') {
+    const byId = new Map(pool.map((paper) => [paper.arxiv_id, paper]));
+    // BM25 主召回与新论文/关注作者候选合并，保留探索空间。
+    const fresh = pool.slice().sort((a, b) => computeFresh(b, now) - computeFresh(a, now));
+    const authors = fresh.filter((paper) => (paper.authors || []).some((author) => profile.auMap.has(author))).slice(0, limit * 2);
+    const relevant = matches.map((match) => byId.get(match.id)).filter(Boolean);
+    const extras = matches.length ? fresh.slice(0, Math.max(40, limit * 4)) : fresh.slice(0, budget);
+    pool = [...new Map([...relevant, ...authors, ...extras].map((paper) => [paper.arxiv_id, paper])).values()];
+  }
   const feats = new Map();
   for (const p of pool) feats.set(p.arxiv_id, paperFeatures(p));
 
@@ -502,6 +561,9 @@ export function rankForYou(candidates, limit, profile) {
     let auAff = 0;
     for (const a of feat.au || []) auAff = Math.max(auAff, Math.min(1, (profile.auMap.get(a) || 0) / profile.maxAu));
     let rel = 0.7 * relConcept + 0.2 * catAff + 0.1 * auAff;
+    if (lexical.size) {
+      rel = 0.5 * (bm25Scores.get(p.arxiv_id) || 0) + 0.3 * cosine(feat.terms, lexical) + 0.15 * catAff + 0.05 * auAff;
+    }
     if (profile.muted.size && pairs.some(([label]) => profile.muted.has(label))) rel *= 0.3; // 屏蔽概念降权
 
     let graphRaw = 0;
@@ -518,7 +580,7 @@ export function rankForYou(candidates, limit, profile) {
     const explore = clamp01(0.5 / Math.sqrt(1 + expCat) + 0.5 / Math.sqrt(1 + expPaper));
 
     raw.push({
-      p, feat, dims: {
+      p, feat, termMap: new Map(feat.terms), maxSimilarity: 0, dims: {
         rel: clamp01(rel),
         graphRaw,
         fresh: computeFresh(p, now),
@@ -558,9 +620,7 @@ export function rankForYou(candidates, limit, profile) {
       if ((catCount.get(cat) || 0) >= maxPerCat) continue;
       const au = (c.feat.au || [])[0];
       if (au && (auCount.get(au) || 0) >= 2) continue;
-      let maxSelSim = 0;
-      for (const sel of selected) maxSelSim = Math.max(maxSelSim, pairSim(c.feat.c || [], new Map(sel.feat.c)));
-      const val = 0.85 * c.score - 0.15 * maxSelSim;
+      const val = 0.85 * c.score - 0.15 * c.maxSimilarity;
       if (val > bestVal) {
         bestVal = val;
         bestIdx = i;
@@ -569,6 +629,9 @@ export function rankForYou(candidates, limit, profile) {
     if (bestIdx < 0) break;
     const pick = remaining.splice(bestIdx, 1)[0];
     selected.push(pick);
+    for (const candidate of remaining) {
+      candidate.maxSimilarity = Math.max(candidate.maxSimilarity, cosine(candidate.feat.terms, pick.termMap));
+    }
     const cat = pick.feat.primary || 'other';
     catCount.set(cat, (catCount.get(cat) || 0) + 1);
     const au = (pick.feat.au || [])[0];
@@ -584,6 +647,7 @@ export function rankForYou(candidates, limit, profile) {
       .filter((x) => x.dims.rel < medianRel)
       .sort((a, b) => (b.dims.fresh * 0.6 + b.dims.hot * 0.4) - (a.dims.fresh * 0.6 + a.dims.hot * 0.4));
     const catNow = new Map(catCount);
+    const auNow = new Map(auCount);
     let replaced = 0;
     for (const cand of explorePool) {
       if (replaced >= exploreCount) break;
@@ -591,11 +655,18 @@ export function rankForYou(candidates, limit, profile) {
       if (idx < 0) break;
       const oldCat = selected[idx].feat.primary || 'other';
       const newCat = cand.feat.primary || 'other';
+      const oldAuthor = selected[idx].feat.au[0];
+      const newAuthor = cand.feat.au[0];
+      if (newAuthor && newAuthor !== oldAuthor && (auNow.get(newAuthor) || 0) >= 2) continue;
       const afterNew = (catNow.get(newCat) || 0) + (newCat === oldCat ? 0 : 1);
       if (newCat !== oldCat && afterNew > maxPerCat) continue; // 保持单分类 ≤40% 配额
       if (newCat !== oldCat) {
         catNow.set(oldCat, Math.max(0, (catNow.get(oldCat) || 0) - 1));
         catNow.set(newCat, afterNew);
+      }
+      if (newAuthor !== oldAuthor) {
+        if (oldAuthor) auNow.set(oldAuthor, Math.max(0, (auNow.get(oldAuthor) || 0) - 1));
+        if (newAuthor) auNow.set(newAuthor, (auNow.get(newAuthor) || 0) + 1);
       }
       selected[idx] = { ...cand, isExplore: true };
       replaced += 1;
@@ -612,6 +683,9 @@ function decorate(s, profile) {
   const feat = s.feat;
   const reasons = [];
   if (s.isExplore) reasons.push('探索发现 · 帮你看看新方向');
+  const keywords = (feat.terms || []).filter(([term]) => profile.lexical?.has(term))
+    .sort((a, b) => profile.lexical.get(b[0]) - profile.lexical.get(a[0])).slice(0, 2).map(([term]) => term);
+  if (keywords.length) reasons.push('匹配关键词：' + keywords.join('、'));
   const matched = (feat.c || [])
     .filter(([label]) => (profile.cShare.get(label) || 0) > 0)
     .sort((a, b) => (profile.cShare.get(b[0]) || 0) - (profile.cShare.get(a[0]) || 0))

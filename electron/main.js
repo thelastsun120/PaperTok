@@ -76,11 +76,9 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  // 数据目录与预览版统一：项目下 arxiv_desktop/data（store.json + 默认 pdfs/），可用 PAPERTOK_DATA 覆盖
-  // 数据目录：优先 PAPERTOK_DATA；否则用 Electron 用户数据目录（Windows 为 %APPDATA%/PaperTok/data），
-  // 避免安装到 Program Files 等只读位置导致收藏/笔记/下载无法写入
-  const appDataRoot = process.env.PAPERTOK_DATA || app.getPath('userData');
-  await core.init(path.join(appDataRoot, 'data'));
+  // 与预览版统一，默认存到当前启动目录的 data/。PAPERTOK_DATA 指向完整数据目录。
+  const dataDir = process.env.PAPERTOK_DATA || path.join(process.cwd(), 'data');
+  await core.init(dataDir);
   ipcMain.handle('core', (_event, method, args) => core.dispatch(method, args));
   // 主题切换时同步窗口按钮覆盖层配色（浅色纸底 / 深色墨蓝底）
   ipcMain.handle('set-titlebar-theme', (_event, theme) => {

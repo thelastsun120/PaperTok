@@ -1,9 +1,8 @@
 // Papers with Code 目录快照（方法库 / 任务库 / 会议 / Trending Research）：
 // 数据量很小（方法 686 + 任务 324 + 会议 28 + 趋势 20，总计约 200KB），
-// 同步后存到 data/catalog.json 作为本地快照，浏览与检索不联网；
+// 同步后存到 SQLite 作为本地快照，浏览与检索不联网；
 // 只有显式「同步目录」或「↻ 更新」才刷新（带 TTL，默认 12 小时）。请求经 pwc.js 的串行限速队列。
-import fs from 'node:fs';
-import path from 'node:path';
+import { openStorage } from './storage.js';
 import { pwcApiGet, normalizeArxivId } from './pwc.js';
 
 const BASE = 'https://paperswithcode.co/api/v1';
@@ -171,48 +170,31 @@ export function normalizeTrendingPapers(data, limit = 20) {
   return out;
 }
 
-function filePath() {
-  return path.join(dataDir, 'catalog.json');
-}
-
 function load() {
   if (loaded && !dataDir) return;
-  try {
-    if (dataDir && fs.existsSync(filePath())) {
-      const raw = JSON.parse(fs.readFileSync(filePath(), 'utf8'));
-      if (raw && typeof raw === 'object') {
-        schemaVersion = Number(raw.v) || 1;
-        state = {
-          syncedAt: Number(raw.syncedAt) || 0,
-          recentDays: Number(raw.recentDays) || 0,
-          baselineDays: Number(raw.baselineDays) || 0,
-          methods: Array.isArray(raw.methods) ? raw.methods : [],
-          tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
-          taskAreas: Array.isArray(raw.taskAreas) ? raw.taskAreas : [],
-          conferences: Array.isArray(raw.conferences) ? raw.conferences : [],
-          trending: Array.isArray(raw.trending) ? raw.trending : [],
-          topDomains: Array.isArray(raw.topDomains) ? raw.topDomains : [],
-          trendingDomains: Array.isArray(raw.trendingDomains) ? raw.trendingDomains : [],
-        };
-      }
-    }
-  } catch {
-    /* 目录损坏：按空目录重建 */
+  if (dataDir) {
+    const raw = openStorage(dataDir).readCatalog() || {};
+    schemaVersion = Number(raw.v) || 1;
+    state = {
+      syncedAt: Number(raw.syncedAt) || 0,
+      recentDays: Number(raw.recentDays) || 0,
+      baselineDays: Number(raw.baselineDays) || 0,
+      methods: Array.isArray(raw.methods) ? raw.methods : [],
+      tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
+      taskAreas: Array.isArray(raw.taskAreas) ? raw.taskAreas : [],
+      conferences: Array.isArray(raw.conferences) ? raw.conferences : [],
+      trending: Array.isArray(raw.trending) ? raw.trending : [],
+      topDomains: Array.isArray(raw.topDomains) ? raw.topDomains : [],
+      trendingDomains: Array.isArray(raw.trendingDomains) ? raw.trendingDomains : [],
+    };
   }
   loaded = true;
 }
 
 function save() {
   if (!dataDir) return;
-  try {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const tmp = `${filePath()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ v: CATALOG_SCHEMA, ...state }));
-    fs.renameSync(tmp, filePath());
-    schemaVersion = CATALOG_SCHEMA;
-  } catch {
-    /* 写失败仅保留内存快照 */
-  }
+  openStorage(dataDir).writeCatalog({ v: CATALOG_SCHEMA, ...state });
+  schemaVersion = CATALOG_SCHEMA;
 }
 
 export function initCatalog({ dataDir: dir, getSettings } = {}) {

@@ -1,7 +1,7 @@
-// 两级缓存（L1 内存热条目 + L2 磁盘）：entries.json + papers.json
+// 两级缓存（L1 内存热条目 + L2 SQLite），与推荐 FTS5 索引共用论文表。
 // 语义对应 HTTP 缓存：freshTtl ≈ max-age、stale 区间 ≈ stale-while-revalidate、hardTtl ≈ stale-if-error 上限
-import fs from 'node:fs';
 import path from 'node:path';
+import { openStorage } from './storage.js';
 
 const DEFAULTS = {
   maxEntries: 40,
@@ -21,6 +21,7 @@ const DEFAULTS = {
 export const CACHE_TTLS = { feed: DEFAULTS.freshFeed, search: DEFAULTS.freshSearch, pool: DEFAULTS.freshPool, empty: DEFAULTS.freshEmpty };
 
 let dir = '';
+let storage = null;
 let loaded = false;
 let disabled = false;
 let getSettingsFn = () => ({});
@@ -49,15 +50,11 @@ function maxEntries() {
 function cacheEnabled() {
   return !disabled && settings().cacheEnabled !== false;
 }
-function entriesPath() {
-  return path.join(dir, 'entries.json');
-}
-function papersPath() {
-  return path.join(dir, 'papers.json');
-}
-
 export function initCache({ dataDir, getSettings }) {
-  dir = path.join(dataDir, 'cache');
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = null;
+  storage = openStorage(dataDir);
+  dir = path.dirname(storage.file);
   getSettingsFn = getSettings || (() => ({}));
   entries.clear();
   papers.clear();
@@ -71,38 +68,24 @@ export function initCache({ dataDir, getSettings }) {
   const st = settings();
   const graceSec = st.startupNoFetch === false ? 0 : Number.isFinite(Number(st.startupGraceSeconds)) && Number(st.startupGraceSeconds) >= 0 ? Number(st.startupGraceSeconds) : 30;
   graceUntil = Date.now() + graceSec * 1000;
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-    const eRaw = JSON.parse(fs.readFileSync(entriesPath(), 'utf8'));
-    const pRaw = JSON.parse(fs.readFileSync(papersPath(), 'utf8'));
-    if (eRaw && Array.isArray(eRaw.entries)) {
-      for (const it of eRaw.entries) {
-        if (!it || typeof it.key !== 'string' || !Array.isArray(it.items)) continue;
-        // 清理旧版本遗留键（feed:v1:/search:v1: 已被池化键替代），回收容量
-        if (!it.key.startsWith('pool:v1:')) {
-          entriesDirty = true;
-          continue;
-        }
-        entries.set(it.key, it);
-      }
+  const snapshot = storage.readCache();
+  for (const it of snapshot.entries) {
+    if (!it || typeof it.key !== 'string' || !Array.isArray(it.items)) continue;
+    // 清理旧版本遗留键（feed:v1:/search:v1: 已被池化键替代），回收容量。
+    if (!it.key.startsWith('pool:v1:')) {
+      entriesDirty = true;
+      continue;
     }
-    if (pRaw && pRaw.papers && typeof pRaw.papers === 'object') {
-      for (const [id, blob] of Object.entries(pRaw.papers)) {
-        papers.set(id, blob);
-        paperBytes += JSON.stringify(blob).length;
-      }
-    }
-    // 回收无引用论文并清理超限
-    gcPapers();
-    for (const [key, en] of [...entries]) if (Date.now() - (en.fetchedAt || 0) > DEFAULTS.hardTtl) deleteEntry(key);
-    evictIfNeeded();
-  } catch {
-    // 文件缺失或损坏：按空缓存重建（缓存是可丢弃数据）
-    entries.clear();
-    papers.clear();
-    l1.length = 0;
-    paperBytes = 0;
+    entries.set(it.key, it);
   }
+  for (const [id, blob] of snapshot.papers) {
+    papers.set(id, blob);
+    paperBytes += JSON.stringify(blob).length;
+  }
+  // 回收无引用论文并清理超限。
+  gcPapers();
+  for (const [key, en] of [...entries]) if (Date.now() - (en.fetchedAt || 0) > DEFAULTS.hardTtl) deleteEntry(key);
+  evictIfNeeded();
   loaded = true;
   if (entriesDirty || papersDirty) scheduleFlush();
 }
@@ -111,32 +94,21 @@ function scheduleFlush() {
   if (flushTimer) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
-    flushNow();
+    try {
+      flushNow();
+    } catch (error) {
+      console.error('[cache] SQLite 写入失败', error);
+    }
   }, DEFAULTS.flushDelay);
   if (typeof flushTimer.unref === 'function') flushTimer.unref();
 }
 
 export function flushNow() {
   if (!dir || !loaded) return;
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-    if (entriesDirty) {
-      const tmp = entriesPath() + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify({ v: 1, entries: [...entries.values()] }));
-      fs.renameSync(tmp, entriesPath());
-      entriesDirty = false;
-    }
-    if (papersDirty) {
-      const pObj = {};
-      for (const [id, blob] of papers) pObj[id] = blob;
-      const tmp = papersPath() + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify({ v: 1, papers: pObj }));
-      fs.renameSync(tmp, papersPath());
-      papersDirty = false;
-    }
-  } catch {
-    /* 写失败降级为仅内存缓存 */
-  }
+  if (!entriesDirty && !papersDirty) return;
+  storage.writeCache(entriesDirty ? entries : null, papersDirty ? papers : null);
+  entriesDirty = false;
+  papersDirty = false;
 }
 
 function gcPapers() {

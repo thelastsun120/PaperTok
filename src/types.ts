@@ -83,6 +83,8 @@ export interface ProfileSummary {
   topConcepts: { label: string; share: number }[];
   topCats: { cat: string; share: number }[];
   topAuthors: string[];
+  algorithm?: string;
+  topKeywords?: string[];
 }
 
 export interface CacheMeta {
@@ -106,6 +108,12 @@ export interface FeedResult {
   needsUpdate?: boolean;
   /** 本地论文库（全库）在当前时间范围内的论文数 */
   totalLocal?: number;
+  /** 更新完成并持久化后的论文表总数 */
+  libraryTotal?: number;
+  /** 更新期间新增且仍保留在库中的论文数 */
+  addedPapers?: number;
+  /** 更新期间由缓存回收移除的论文数 */
+  removedPapers?: number;
   /** 当前来源候选总数（本地池 + 本地库补充） */
   sourceTotal?: number;
   /** 排除已加载论文后，本地还有多少条可继续加载 */

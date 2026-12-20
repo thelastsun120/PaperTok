@@ -8,11 +8,12 @@ import * as core from './electron/core.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, 'dist');
-const DATA = process.env.PAPERTOK_DATA || path.join(__dirname, 'data');
+const DATA = process.env.PAPERTOK_DATA || path.join(process.cwd(), 'data');
 const PORT = Number(process.env.PORT) || 8790;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 await core.init(DATA);
+process.on('exit', () => core.flushCacheNow());
 
 const server = http.createServer(async (req, res) => {
   try {
