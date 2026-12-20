@@ -1,6 +1,8 @@
 # PaperTok · arXiv 论文速览
 
 PaperTok 是一款本地运行的 arXiv 论文桌面助手，模仿TikTok的无限流体验，帮助你快速浏览最新热点工作方法，检索、收藏和下载 arXiv 上的最新论文，并根据你个人的兴趣调整推荐。所有数据（收藏、笔记、下载的 PDF、缓存）都保存在你本机，不会上传任何服务器。
+![用户界面](./preview.png "用户主界面-light")
+![用户界面](./preview-dark.png "用户主界面-dark")
 
 ---
 
