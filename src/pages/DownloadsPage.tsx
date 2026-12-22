@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { call, errMsg, pickDirectory } from '../api';
+import { call, errMsg } from '../api';
 import type { Downloads, DownloadRec, ToastFn } from '../types';
 
 interface Props {
@@ -49,28 +49,6 @@ export default function DownloadsPage({ toast, active = true }: Props) {
       .catch((e) => toast(`打开失败：${errMsg(e)}`, 'err'));
   }
 
-  async function changeDir() {
-    try {
-      const picked = await pickDirectory(dl?.dir || '');
-      if (!picked) return;
-      const r = await call<{ dir: string }>('setDownloadDir', picked);
-      toast(`下载目录已改为：${r.dir}`);
-      load();
-    } catch (e) {
-      toast(`设置下载目录失败：${errMsg(e)}`, 'err');
-    }
-  }
-
-  async function resetDir() {
-    try {
-      const r = await call<{ dir: string }>('resetDownloadDir');
-      toast(`已恢复默认目录：${r.dir}`);
-      load();
-    } catch (e) {
-      toast(`恢复默认失败：${errMsg(e)}`, 'err');
-    }
-  }
-
   const dlCounts = dl?.counts || {};
   const dlItems = dl?.items || [];
 
@@ -81,14 +59,6 @@ export default function DownloadsPage({ toast, active = true }: Props) {
           下载 <span className="chip">{dlItems.length} 个任务</span>
         </h2>
         <span className="spacer" />
-        <button className="btn small" onClick={changeDir}>
-          更改目录…
-        </button>
-        {dl?.custom && (
-          <button className="btn small" onClick={resetDir}>
-            恢复默认
-          </button>
-        )}
         <button className="btn small" onClick={openDir}>
           打开下载目录
         </button>

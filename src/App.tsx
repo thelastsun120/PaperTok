@@ -6,14 +6,16 @@ import ExplorePage from './pages/ExplorePage';
 import SearchPage from './pages/SearchPage';
 import LibraryPage from './pages/LibraryPage';
 import DownloadsPage from './pages/DownloadsPage';
+import ResearchPage from './pages/ResearchPage';
+import SettingsPage from './pages/SettingsPage';
 import DownloadTray from './components/DownloadTray';
 
-type Tab = 'feed' | 'explore' | 'search' | 'library' | 'downloads';
+type Tab = 'feed' | 'explore' | 'search' | 'library' | 'downloads' | 'research' | 'settings';
 type Theme = 'light' | 'dark';
 
 function initialTab(): Tab {
   const h = (window.location.hash || '').replace('#', '');
-  return h === 'explore' || h === 'search' || h === 'library' || h === 'downloads' ? h : 'feed';
+  return h === 'explore' || h === 'search' || h === 'library' || h === 'downloads' || h === 'research' || h === 'settings' ? h : 'feed';
 }
 
 // 主题：URL ?theme= 优先（调试/截图）→ 本地记忆 → 跟随系统
@@ -136,6 +138,8 @@ export default function App() {
           <button className={tab === 'downloads' ? 'active' : ''} onClick={() => setTab('downloads')}>
             下载{activeDl > 0 ? ` (${activeDl})` : ''}
           </button>
+          <button className={tab === 'research' ? 'active' : ''} onClick={() => setTab('research')}>研究助手</button>
+          <button className={`settings-nav${tab === 'settings' ? ' active' : ''}`} onClick={() => setTab('settings')} aria-label="设置">设置</button>
         </nav>
         <button
           className="theme-btn"
@@ -197,6 +201,12 @@ export default function App() {
       </div>
       <div className="tab-pane" style={{ display: tab === 'downloads' ? 'contents' : 'none' }}>
         <DownloadsPage toast={showToast} active={tab === 'downloads'} />
+      </div>
+      <div className="tab-pane" style={{ display: tab === 'research' ? 'contents' : 'none' }}>
+        <ResearchPage active={tab === 'research'} onSettings={() => setTab('settings')} />
+      </div>
+      <div className="tab-pane" style={{ display: tab === 'settings' ? 'contents' : 'none' }}>
+        <SettingsPage active={tab === 'settings'} theme={theme} onThemeChange={setTheme} />
       </div>
 
       <DownloadTray onOpen={() => setTab('downloads')} />

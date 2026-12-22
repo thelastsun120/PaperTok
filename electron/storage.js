@@ -178,6 +178,81 @@ export class SqliteStorage {
     this.transaction(() => this.syncRecords('catalog', { snapshot }));
   }
 
+  readResearchTasks() {
+    return Object.values(this.readRecords('research.tasks')).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  writeResearchTask(task) {
+    this.transaction(() => this.putRecord.run('research.tasks', task.id, JSON.stringify(task)));
+    this.snapshots.delete('research.tasks');
+  }
+
+  readResearchTask(id) {
+    const row = this.db.prepare('SELECT payload FROM records WHERE namespace=? AND key=?').get('research.tasks', id);
+    return row ? JSON.parse(row.payload) : null;
+  }
+
+  searchResearchPapers(query, limit = 12) {
+    const terms = [...new Set(tokenize(query))].slice(0, 24);
+    if (!terms.length) return [];
+    const expression = terms.map((term) => `"${term}"`).join(' OR ');
+    return this.db.prepare(`SELECT papers.payload FROM papers_fts JOIN papers ON papers.rowid=papers_fts.rowid
+      WHERE papers_fts MATCH ? ORDER BY bm25(papers_fts, 2.0, 1.0, 1.5), papers.id LIMIT ?`)
+      .all(expression, Math.max(1, Math.min(Number(limit) || 12, 30))).map((row) => JSON.parse(row.payload));
+  }
+
+  readResearchProjects() {
+    return Object.values(this.readRecords('research.projects')).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }
+
+  writeResearchProject(project) {
+    this.transaction(() => this.putRecord.run('research.projects', project.id, JSON.stringify(project)));
+    this.snapshots.delete('research.projects');
+  }
+
+  deleteResearchProject(id) {
+    this.transaction(() => {
+      this.deleteRecord.run('research.projects', id);
+      this.assignResearchProject(this.readResearchTasks().filter((task) => task.projectId === id), '');
+    });
+    this.snapshots.delete('research.projects');
+  }
+
+  assignResearchProject(tasks, projectId) {
+    this.transaction(() => {
+      for (const task of tasks) {
+        this.putRecord.run('research.tasks', task.id, JSON.stringify({ ...task, projectId }));
+      }
+    });
+    this.snapshots.delete('research.tasks');
+  }
+
+  deleteResearchTasks(ids) {
+    const unique = [...new Set((ids || []).filter((id) => typeof id === 'string' && id))];
+    if (!unique.length) return;
+    this.transaction(() => {
+      for (const id of unique) this.deleteRecord.run('research.tasks', id);
+    });
+    this.snapshots.delete('research.tasks');
+  }
+
+  readResearchModels() {
+    return this.readRecords('research.models').state || null;
+  }
+
+  writeResearchModels(state) {
+    this.transaction(() => this.putRecord.run('research.models', 'state', JSON.stringify(state)));
+    this.snapshots.delete('research.models');
+  }
+
+  readResearchConfig() {
+    return this.readRecords('research.settings').default || {};
+  }
+
+  writeResearchConfig(config) {
+    this.transaction(() => this.syncRecords('research.settings', { default: config }));
+  }
+
   migrate(dataDir) {
     const store = readLegacy(path.join(dataDir, 'store.json'), {});
     const entries = readLegacy(path.join(dataDir, 'cache', 'entries.json'), { entries: [] });

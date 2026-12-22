@@ -1,5 +1,6 @@
 // Electron 主进程：窗口管理 + IPC 桥（业务逻辑全部在 core.js）
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as core from './core.js';
@@ -37,6 +38,51 @@ function parseSystemProxy(resolved) {
   return '';
 }
 let win = null;
+let desktopPreferences = {};
+let preferencesFile = '';
+
+function readDesktopPreferences() {
+  try {
+    const value = JSON.parse(fs.readFileSync(preferencesFile, 'utf8'));
+    return value && typeof value === 'object' ? value : {};
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.error('[settings] unable to read desktop preferences', error.message);
+    return {};
+  }
+}
+
+function saveDesktopPreferences(next) {
+  fs.mkdirSync(path.dirname(preferencesFile), { recursive: true });
+  const temp = `${preferencesFile}.tmp-${process.pid}`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
+    fs.renameSync(temp, preferencesFile);
+    desktopPreferences = next;
+  } finally {
+    if (fs.existsSync(temp)) fs.rmSync(temp, { force: true });
+  }
+}
+
+function saveResearchModelKey(key, profileId) {
+  const next = { ...desktopPreferences };
+  const keys = next.encryptedApiKeys && typeof next.encryptedApiKeys === 'object' ? { ...next.encryptedApiKeys } : {};
+  // 旧版单一密钥迁移到按配置存储：保留为旧默认配置（id=default）的密钥，并移除旧字段，避免清除后复活
+  if (next.encryptedApiKey) {
+    if (!keys.default) keys.default = next.encryptedApiKey;
+    delete next.encryptedApiKey;
+  }
+  const id = String(profileId || 'default');
+  if (!key) {
+    delete keys[id];
+  } else {
+    if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+      throw new Error('系统凭据加密不可用，当前无法安全保存 API Key');
+    }
+    keys[id] = safeStorage.encryptString(key).toString('base64');
+  }
+  next.encryptedApiKeys = keys;
+  saveDesktopPreferences(next);
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -76,10 +122,58 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  // 与预览版统一，默认存到当前启动目录的 data/。PAPERTOK_DATA 指向完整数据目录。
-  const dataDir = process.env.PAPERTOK_DATA || path.join(process.cwd(), 'data');
+  preferencesFile = path.join(app.getPath('userData'), 'papertok-desktop.json');
+  desktopPreferences = readDesktopPreferences();
+  const dataDir = process.env.PAPERTOK_DATA || desktopPreferences.dataDir || path.join(process.cwd(), 'data');
   await core.init(dataDir);
+  if (safeStorage.isEncryptionAvailable()) {
+    const decryptedKeys = {};
+    if (desktopPreferences.encryptedApiKeys && typeof desktopPreferences.encryptedApiKeys === 'object') {
+      for (const [profileId, encrypted] of Object.entries(desktopPreferences.encryptedApiKeys)) {
+        try { decryptedKeys[profileId] = safeStorage.decryptString(Buffer.from(String(encrypted || ''), 'base64')); }
+        catch (error) { console.error('[settings] unable to decrypt research API key', error.message); }
+      }
+    }
+    let legacyKey = '';
+    if (desktopPreferences.encryptedApiKey) {
+      try { legacyKey = safeStorage.decryptString(Buffer.from(desktopPreferences.encryptedApiKey, 'base64')); }
+      catch (error) { console.error('[settings] unable to decrypt legacy research API key', error.message); }
+    }
+    if (Object.keys(decryptedKeys).length || legacyKey) core.setResearchApiKeys(decryptedKeys, legacyKey);
+  }
   ipcMain.handle('core', (_event, method, args) => core.dispatch(method, args));
+  ipcMain.handle('save-research-api-key', (_event, value) => core.setResearchApiKey(value, saveResearchModelKey));
+  ipcMain.handle('save-research-config', (_event, value) => core.setResearchSettings(value || {}, saveResearchModelKey));
+  ipcMain.handle('save-research-model', (_event, value) => core.saveResearchModel(value || {}, saveResearchModelKey));
+  ipcMain.handle('remove-research-model', (_event, id) => core.removeResearchModel(id, saveResearchModelKey));
+  ipcMain.handle('pick-research-files', async () => {
+    const res = await dialog.showOpenDialog(win || undefined, {
+      title: '选择要引用的文件',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: '文档、文本与代码', extensions: ['txt', 'md', 'markdown', 'pdf', 'tex', 'bib', 'csv', 'tsv', 'json', 'yaml', 'yml', 'html', 'xml', 'py', 'js', 'ts', 'c', 'cpp', 'java', 'go', 'rs', 'sh', 'sql', 'log'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    });
+    return res.canceled ? [] : res.filePaths.slice(0, 5);
+  });
+  ipcMain.handle('export-research-output', async (_event, payload = {}) => {
+    const content = String(payload?.content || '');
+    if (!content || content.length > 2_000_000) throw new Error('导出内容无效');
+    const base = String(payload?.filename || 'research-output.md').replace(/[\\/:*?"<>|\r\n]+/g, '-').replace(/^\.+/, '').trim() || 'research-output.md';
+    const defaultName = /\.md$/i.test(base) ? base : `${base}.md`;
+    const res = await dialog.showSaveDialog(win || undefined, {
+      title: '导出研究产出',
+      defaultPath: path.join(app.getPath('downloads'), defaultName),
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const target = /\.md$/i.test(res.filePath) ? res.filePath : `${res.filePath}.md`;
+    fs.writeFileSync(target, content, 'utf8');
+    return { path: target };
+  });
+  ipcMain.handle('set-data-directory', (_event, directory) =>
+    core.changeDataDirectory(directory, (dataDir) => saveDesktopPreferences({ ...desktopPreferences, dataDir })));
   // 主题切换时同步窗口按钮覆盖层配色（浅色纸底 / 深色墨蓝底）
   ipcMain.handle('set-titlebar-theme', (_event, theme) => {
     try {
@@ -112,6 +206,14 @@ app.whenReady().then(async () => {
     });
     return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
   });
+  ipcMain.handle('pick-data-directory', async () => {
+    const current = core.getDataDirectory();
+    const res = await dialog.showOpenDialog(win || undefined, {
+      title: '选择 PaperTok 数据目录', defaultPath: current,
+      properties: ['openDirectory', 'createDirectory'], buttonLabel: '选择此文件夹',
+    });
+    return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
+  });
 
   if (isSmoke) {
     const errors = [];
@@ -120,11 +222,28 @@ app.whenReady().then(async () => {
       width: 1280, height: 880,
       webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false },
     });
-    win.webContents.on('console-message', (_e, level, message) => { if (level >= 2) errors.push(message); });
+    win.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
     win.webContents.on('did-fail-load', (_e, code, desc) => { errors.push(`load_fail ${code} ${desc}`); });
     await win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
     await new Promise((r) => setTimeout(r, 1500));
     const info = await win.webContents.executeJavaScript('({ title: document.title, text: document.body.innerText.slice(0, 120) })');
+    const navigation = await win.webContents.executeJavaScript(`(async () => {
+      const openTab = async (label) => {
+        [...document.querySelectorAll('.nav button')].find((button) => button.textContent.trim() === label).click();
+        await new Promise(requestAnimationFrame);
+      };
+      await openTab('研究助手');
+      const research = !!document.querySelector('.research-composer textarea')?.getClientRects().length
+        && !!document.querySelector('.research-chat-list')?.getClientRects().length;
+      await openTab('设置');
+      const model = !!document.querySelector('.settings-form input[type=password]')?.getClientRects().length;
+      [...document.querySelectorAll('.settings-menu button')].find((button) => button.textContent === '数据存储').click();
+      await new Promise(requestAnimationFrame);
+      const storage = document.body.innerText.includes('PDF 下载目录');
+      return { research, model, storage };
+    })()`);
+    if (!Object.values(navigation).every(Boolean)) errors.push(`settings/research navigation: ${JSON.stringify(navigation)}`);
+    info.navigation = navigation;
     console.log('SMOKE', JSON.stringify(info), errors.length ? 'ERRORS: ' + errors.join(' | ') : 'no-console-errors');
     app.exit(errors.length ? 1 : 0);
     return;

@@ -1,3 +1,149 @@
+export type ResearchStatus = 'running' | 'awaiting_selection' | 'completed' | 'failed' | 'interrupted' | 'cancelled';
+
+export interface ResearchModel {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+}
+
+export interface ResearchModelProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  keyConfigured: boolean;
+}
+
+export interface ResearchModelList {
+  activeId: string;
+  profiles: ResearchModelProfile[];
+}
+
+export interface ResearchAttachment {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  kind: 'text' | 'pdf';
+  chars: number;
+  truncated: boolean;
+  text: string;
+}
+
+export interface ResearchLibraryPaper {
+  arxiv_id: string;
+  title: string;
+  authors: string[];
+  published: string;
+  abstract: string;
+}
+
+export interface ResearchProject {
+  id: string;
+  name: string;
+  createdAt: number;
+  count?: number;
+}
+
+export interface ResearchSettings extends ResearchModel {
+  keyConfigured: boolean;
+  dataDir: string;
+  dataDirLocked: boolean;
+}
+
+export interface ResearchPassage {
+  id: number;
+  page: number;
+  text: string;
+}
+
+export interface ResearchNote {
+  main_question: string;
+  methods: string[];
+  datasets: string[];
+  contributions: string[];
+  results: string[];
+  limitations: string[];
+  summary: string;
+}
+
+export interface SubtopicAnalysis {
+  id: string;
+  subtopic: string;
+  paperIds: string[];
+  status: string;
+  consensus: string[];
+  controversies: string[];
+  gaps: string[];
+  evolution: string;
+}
+
+export interface GlobalAnalysis {
+  overview: string;
+  consensus: string[];
+  controversies: string[];
+  gaps: string[];
+  evolution: string;
+  methodTrends: string;
+  subtopicDifferences: string;
+  outlook: string;
+}
+
+export interface ResearchEvidence {
+  id: string;
+  paperId: string;
+  title: string;
+  location: 'abstract' | 'full_text';
+  text: string;
+  /** 模型语义筛选给出的相关性理由（自动选文时） */
+  reason?: string;
+  /** 全文片段（自动选文后尝试下载解析 PDF，成功时提供） */
+  passages?: ResearchPassage[];
+  pageCount?: number;
+  /** 已处理的全文状态（用于断点续跑）：done / failed */
+  fulltextStatus?: 'done' | 'failed';
+  fulltextError?: string;
+  /** 结构化阅读笔记 */
+  note?: ResearchNote;
+  noteStatus?: 'done' | 'failed';
+  noteError?: string;
+}
+
+export interface ResearchTaskSummary {
+  id: string;
+  question: string;
+  title?: string;
+  source: 'local' | 'arxiv';
+  projectId: string;
+  conversationId?: string;
+  status: ResearchStatus;
+  phase: 'plan' | 'search' | 'select' | 'fulltext' | 'notes' | 'analyze' | 'report';
+  currentNode: string;
+  createdAt: number;
+  updatedAt: number;
+  error?: string;
+  queries: string[];
+  model: ResearchModel;
+  paperCount: number;
+  attachmentCount?: number;
+  hasReport?: boolean;
+}
+
+export interface ResearchPaperRef extends Pick<Paper, 'arxiv_id' | 'title' | 'authors' | 'published' | 'abs_url' | 'abstract'> {
+  referenced?: boolean;
+}
+
+export interface ResearchTask extends Omit<ResearchTaskSummary, 'paperCount'> {
+  papers: ResearchPaperRef[];
+  evidence: ResearchEvidence[];
+  report: string;
+  events: { sequence: number; at: number; node: string; message: string }[];
+  attachments?: ResearchAttachment[];
+  fulltextSummary?: { total: number; succeeded: number; failed: number };
+  subtopicAnalyses?: SubtopicAnalysis[];
+  globalAnalysis?: GlobalAnalysis | null;
+}
+
 export interface Tldr {
   problem: string;
   approach: string;

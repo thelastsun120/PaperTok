@@ -2,12 +2,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { XMLParser } from 'fast-xml-parser';
 import * as recommender from './recommend.js';
 import * as cacheMod from './cache.js';
 import * as pwcMod from './pwc.js';
 import * as catalogMod from './catalog.js';
 import { openStorage } from './storage.js';
+import * as research from './research.js';
+import * as attachMod from './attach.js';
+import * as fulltextMod from './fulltext.js';
 import { fetchFeedPages, mergeFeedPapers } from './feed-sync.js';
 
 const API_URL = 'https://export.arxiv.org/api/query';
@@ -167,6 +171,41 @@ export function init(dir) {
   dataDir = dir;
   fs.mkdirSync(dataDir, { recursive: true });
   storage = openStorage(dataDir);
+  // 研究全文：arXiv PDF 下载 → 缓存到 data/fulltext → 按页解析文本；失败由研究任务回退摘要证据
+  const fullTextLoader = fulltextMod.createFullTextLoader({
+    cacheDir: path.join(dataDir, 'fulltext'),
+    fetchPdf: async (paper) => {
+      const url = paper.pdf_url || `https://arxiv.org/pdf/${encodeURIComponent(paper.arxiv_id)}`;
+      let res;
+      try { res = await httpGet(url, 60000); }
+      catch (error) { throw new Error(`下载 PDF 失败：${error?.message || '网络异常'}`); }
+      if (!res.ok) {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        throw new Error(`下载 PDF 失败：HTTP ${res.status}`);
+      }
+      if (Number(res.headers.get('content-length')) > 40 * 1024 * 1024) {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        throw new Error('PDF 超过 40MB 限制');
+      }
+      let bytes;
+      try { bytes = new Uint8Array(await res.arrayBuffer()); }
+      catch (error) { throw new Error(`下载 PDF 失败：${error?.message || '读取响应中断'}`); }
+      if (bytes.length > 40 * 1024 * 1024) throw new Error('PDF 超过 40MB 限制');
+      if (bytes.length < 5 || new TextDecoder('latin1').decode(bytes.subarray(0, 1024)).indexOf('%PDF-') < 0) {
+        throw new Error('下载内容不是有效的 PDF');
+      }
+      return Buffer.from(bytes);
+    },
+  });
+  research.initResearch({ db: storage, postJson, search: async (query, source) => {
+    // arXiv 渠道按提交时间倒序拉取最新匹配论文，再由大模型做语义筛选；关闭本地模糊重排以保留时间顺序
+    if (source === 'arxiv') return (await search({ query, field: 'all', max: 12, sortBy: 'submittedDate', fuzzy: false, priority: 'normal' })).items;
+    cacheMod.flushNow();
+    return storage.searchResearchPapers(query, 12);
+  }, getPapers: (ids) => {
+    cacheMod.flushNow();
+    return (Array.isArray(ids) ? ids : []).map((id) => cacheMod.getPaper(id)).filter(Boolean);
+  }, loadFullText: (paper) => (fullTextOverride ? fullTextOverride(paper) : fullTextLoader(paper)) });
   loadStore();
   // 推荐模块：初始化共现图（从已保存的论文特征重建）
   recommender.initRecommend({
@@ -262,9 +301,9 @@ function netError(err) {
   return e;
 }
 
-async function fetchOnRoute(url, route, timeoutMs) {
+async function fetchOnRoute(url, route, timeoutMs, request = {}) {
   const u = await getUndici();
-  const init = { headers: { 'User-Agent': UA, Accept: '*/*' }, signal: AbortSignal.timeout(timeoutMs) };
+  const init = { ...request, headers: { 'User-Agent': UA, Accept: '*/*', ...(request.headers || {}) }, signal: request.signal || AbortSignal.timeout(timeoutMs) };
   if (route) {
     let agent = undiciState.agents.get(route);
     if (!agent) {
@@ -280,10 +319,26 @@ async function fetchOnRoute(url, route, timeoutMs) {
   return undiciState.directFetch(url, { ...init, dispatcher: undiciState.directAgent });
 }
 
+export async function postJson(url, body, headers = {}, signal) {
+  const host = new URL(url).hostname;
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(host);
+  // 模型 POST 可能已产生费用，失败由用户重试，避免自动重发。
+  return fetchOnRoute(url, local ? '' : routeList()[0], 120000, {
+    method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body), signal,
+  });
+}
+
 // 测试用：替换统一网络出口（离线测试 mock arXiv / 代理失败）
 let httpGetOverride = null;
 export function setFetcherForTest(fn) {
   httpGetOverride = typeof fn === 'function' ? fn : null;
+}
+
+// 测试用：替换研究全文加载（避免测试访问 arXiv 下载 PDF）
+let fullTextOverride = null;
+export function setFullTextForTest(fn) {
+  fullTextOverride = typeof fn === 'function' ? fn : null;
 }
 
 // 统一网络出口：按线路顺序尝试，建连失败自动切换下一条；全部失败时把尝试过的线路附在错误上
@@ -1687,7 +1742,8 @@ async function performFeedUpdate({ mode = 'trending', areaId = null, venueId = n
   const pullSize = Math.max(10, Math.min(Number(count) || 100, 100));
   const days = Math.max(0, Number(rangeDays) || 0);
   // 目录快照后台同步（不阻塞更新返回）
-  catalogMod.syncCatalog({ force: false }).catch(() => {});
+  activeCatalogRefreshes++;
+  catalogMod.syncCatalog({ force: false }).catch(() => {}).finally(() => { activeCatalogRefreshes--; });
   // —— 探索页实体流（方法 / 任务 / PwC 会议）：主源 = Papers with Code 实体论文接口；失败回退 arXiv ——
   const entity = pwcEntityOf({ methodId, taskId, venueId });
   if (entity) {
@@ -2008,7 +2064,111 @@ export function flushCacheNow() {
   cacheMod.flushNow();
 }
 
+export function changeDataDirectory(target, saveLocation = () => {}) {
+  if (process.env.PAPERTOK_DATA) throw new Error('当前数据目录由 PAPERTOK_DATA 固定');
+  if (research.isResearchBusy() || cacheMod.isCacheBusy() || state.downloading || state.queue.length || activeCatalogRefreshes || activeDispatches) {
+    throw new Error('请等待研究、下载及其他后台操作结束后再迁移数据目录');
+  }
+  const requested = String(target || '').trim();
+  if (!requested) throw new Error('请选择有效的数据目录');
+  const resolved = path.resolve(requested);
+  if (resolved === path.parse(resolved).root) throw new Error('请选择有效的数据目录');
+  let parent = path.dirname(resolved);
+  while (!fs.existsSync(parent) && parent !== path.dirname(parent)) parent = path.dirname(parent);
+  const next = path.join(fs.realpathSync(parent), path.relative(parent, resolved));
+  const source = fs.realpathSync(dataDir);
+  const samePath = process.platform === 'win32'
+    ? source.toLocaleLowerCase() === next.toLocaleLowerCase()
+    : source === next;
+  if (samePath) return { dataDir: source, changed: false };
+  const isWithin = (parent, child) => {
+    const relative = path.relative(parent, child);
+    return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+  };
+  if (isWithin(source, next) || isWithin(next, source)) {
+    throw new Error('新目录不能位于当前数据目录内部，也不能包含当前数据目录');
+  }
+  if (fs.existsSync(next)) {
+    const targetStat = fs.lstatSync(next);
+    if (targetStat.isSymbolicLink() || !targetStat.isDirectory() || fs.readdirSync(next).length) throw new Error('目标目录必须是空的普通文件夹，避免覆盖现有数据');
+  }
+  fs.mkdirSync(path.dirname(next), { recursive: true });
+  cacheMod.flushNow();
+  storage.close();
+  storage = null;
+  let stage = '';
+  try {
+    stage = `${next}.papertok-move-${randomUUID()}`;
+    fs.cpSync(source, stage, { recursive: true, errorOnExist: true, force: false });
+    if (fs.existsSync(next)) fs.rmdirSync(next);
+    fs.renameSync(stage, next);
+    init(next);
+    for (const record of Object.values(store.downloads)) {
+      if (record.path && isWithin(source, record.path)) record.path = path.join(next, path.relative(source, record.path));
+    }
+    if (store.settings.downloadDir && isWithin(source, store.settings.downloadDir)) {
+      store.settings.downloadDir = path.join(next, path.relative(source, store.settings.downloadDir));
+    }
+    saveStore();
+    saveLocation(next);
+    return { dataDir: next, changed: true };
+  } catch (error) {
+    if (stage && fs.existsSync(stage)) fs.rmSync(stage, { recursive: true, force: true });
+    if (storage) {
+      storage.close();
+      storage = null;
+    }
+    init(source);
+    throw new Error(`迁移数据目录失败：${error?.message || error}`);
+  }
+}
+
+export function getDataDirectory() {
+  return path.resolve(dataDir);
+}
+
+export function setResearchApiKey(value, persist) {
+  return research.setResearchApiKey(value, persist);
+}
+
+export function setResearchApiKeys(keys, legacyKey) {
+  return research.loadResearchApiKeys(keys, legacyKey);
+}
+
+export function saveResearchModel(value, persistKey) {
+  return research.saveResearchModel(value, persistKey);
+}
+
+export function removeResearchModel(id, persistKey) {
+  return research.removeResearchModel(id, persistKey);
+}
+
+export function setResearchSettings(value, persistKey) {
+  return research.setResearchSettings(value, persistKey);
+}
+
+// 本地论文库检索（引用论文选择器）：只在已缓存的论文中按标题/作者/ID 过滤
+export function searchLibraryPapers({ query = '', limit = 30 } = {}) {
+  const terms = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const max = Math.max(1, Math.min(Number(limit) || 30, 60));
+  return cacheMod.listPapers()
+    .filter((paper) => !terms.length || terms.every((term) => `${paper.title || ''} ${(paper.authors || []).join(' ')} ${paper.arxiv_id || ''}`.toLowerCase().includes(term)))
+    .sort((a, b) => String(b.published || '').localeCompare(String(a.published || '')))
+    .slice(0, max)
+    .map((paper) => ({
+      arxiv_id: paper.arxiv_id, title: paper.title,
+      authors: (paper.authors || []).slice(0, 8), published: paper.published || '',
+      abstract: String(paper.abstract || '').slice(0, 300),
+    }));
+}
+
+export async function readResearchFiles(paths) {
+  return attachMod.readAttachments(paths);
+}
+
 // ---------------------------------------------------------------- 统一分发（IPC 与 HTTP 共用）
+let activeDispatches = 0;
+let activeCatalogRefreshes = 0;
 const HANDLERS = {
   getTaxonomy: () => getTaxonomy(),
   getFeed: (args) => getFeed(args || {}),
@@ -2044,9 +2204,32 @@ const HANDLERS = {
   getCacheStats: () => cacheMod.getCacheStats(),
   getNetworkInfo: () => getNetworkInfo(),
   getStats: () => getStats(),
+  researchStart: (args) => research.startResearch(args || {}),
+  researchList: () => research.listResearchTasks(),
+  researchGet: (id) => research.getResearchTask(id),
+  researchResume: (args) => research.resumeResearch(args || {}),
+  researchCancel: (id) => research.cancelResearch(id),
+  researchSettingsGet: () => research.getResearchSettings(),
+  researchSettingsSet: (args) => research.setResearchSettings(args || {}),
+  researchProjects: () => research.listResearchProjects(),
+  researchProjectCreate: (args) => research.createResearchProject(args || {}),
+  researchProjectRename: (args) => research.renameResearchProject(args || {}),
+  researchProjectDelete: (id) => research.deleteResearchProject(id),
+  researchConversationRename: (args) => research.renameResearchConversation(args || {}),
+  researchConversationDelete: (id) => research.deleteResearchConversation(id),
+  researchConversationMove: (args) => research.moveResearchConversation(args),
+  researchModelList: () => research.listResearchModels(),
+  researchModelSave: (args) => research.saveResearchModel(args || {}),
+  researchModelRemove: (id) => research.removeResearchModel(id),
+  researchModelActivate: (id) => research.activateResearchModel(id),
+  researchLibraryPapers: (args) => searchLibraryPapers(args || {}),
+  researchReadFiles: (paths) => readResearchFiles(paths),
+  getDataDirectory: () => ({ dataDir: getDataDirectory() }),
 };
 export async function dispatch(method, args = []) {
   const fn = HANDLERS[method];
   if (!fn) throw new Error(`未知方法：${method}`);
-  return fn(...(Array.isArray(args) ? args : [args]));
+  activeDispatches++;
+  try { return await fn(...(Array.isArray(args) ? args : [args])); }
+  finally { activeDispatches--; }
 }

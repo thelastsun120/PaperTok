@@ -1,10 +1,18 @@
 // 统一调用层：Electron 下走 preload 暴露的 IPC，浏览器预览下走本地 /api/core
-import type { CacheMeta } from './types';
+import type { CacheMeta, ResearchAttachment, ResearchLibraryPaper, ResearchModel, ResearchModelList, ResearchTask, ResearchTaskSummary, ResearchProject, ResearchSettings } from './types';
 
 interface Bridge {
   invoke: <T>(m: string, a: unknown[]) => Promise<T>;
   pickDirectory?: () => Promise<string | null>;
   setTitleBarTheme?: (theme: 'light' | 'dark') => Promise<unknown>;
+  saveResearchApiKey?: (key: string) => Promise<{ keyConfigured: boolean }>;
+  saveResearchConfig?: (config: Pick<ResearchSettings, 'baseUrl' | 'model'> & { apiKey?: string }) => Promise<ResearchSettings>;
+  pickDataDirectory?: () => Promise<string | null>;
+  setDataDirectory?: (dir: string) => Promise<{ dataDir: string; changed: boolean }>;
+  saveModelProfile?: (config: { id?: string; name: string; baseUrl: string; model: string; apiKey?: string; activate?: boolean }) => Promise<ResearchModelList>;
+  removeModelProfile?: (id: string) => Promise<ResearchModelList>;
+  pickResearchFiles?: () => Promise<string[]>;
+  exportResearchOutput?: (payload: { filename: string; content: string }) => Promise<{ path: string } | null>;
 }
 
 // Electron 环境标记（隐藏系统标题栏后用于拖拽区/窗口按钮避让样式）
@@ -35,6 +43,84 @@ export async function call<T = unknown>(method: string, ...args: unknown[]): Pro
   if (!res.ok) throw new Error(data.error || `请求失败 HTTP ${res.status}`);
   return data.result as T;
 }
+
+export const researchApi = {
+  desktop: document.documentElement.dataset.electron === '1',
+  list: () => call<ResearchTaskSummary[]>('researchList'),
+  get: (id: string) => call<ResearchTask>('researchGet', id),
+  start: (question: string, source: 'local' | 'arxiv', projectId: string, conversationId?: string, options: { attachments?: ResearchAttachment[]; referencedPaperIds?: string[] } = {}) =>
+    call<{ id: string }>('researchStart', { question, source, projectId, conversationId, ...options }),
+  resume: (id: string, model: Partial<ResearchModel>, selectedIds: string[]) => call<{ id: string }>('researchResume', { id, model, selectedIds }),
+  cancel: (id: string) => call<ResearchTask>('researchCancel', id),
+  settings: () => call<ResearchSettings>('researchSettingsGet'),
+  saveSettings: (settings: Pick<ResearchSettings, 'baseUrl' | 'model'>) => call<ResearchSettings>('researchSettingsSet', settings),
+  saveConfig: (config: Pick<ResearchSettings, 'baseUrl' | 'model'> & { apiKey?: string }) => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    return bridge?.saveResearchConfig
+      ? bridge.saveResearchConfig(config)
+      : call<ResearchSettings>('researchSettingsSet', config);
+  },
+  saveKey: (key: string) => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    return bridge?.saveResearchApiKey ? bridge.saveResearchApiKey(key) : fetch('/api/core', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: 'researchKeySet', args: [key] }),
+    }).then(async (response) => {
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || '保存密钥失败');
+      return body.result as { keyConfigured: boolean };
+    });
+  },
+  models: () => call<ResearchModelList>('researchModelList'),
+  saveModel: (config: { id?: string; name: string; baseUrl: string; model: string; apiKey?: string; activate?: boolean }) => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    return bridge?.saveModelProfile ? bridge.saveModelProfile(config) : call<ResearchModelList>('researchModelSave', config);
+  },
+  removeModel: (id: string) => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    return bridge?.removeModelProfile ? bridge.removeModelProfile(id) : call<ResearchModelList>('researchModelRemove', id);
+  },
+  activateModel: (id: string) => call<ResearchModelList>('researchModelActivate', id),
+  projects: () => call<ResearchProject[]>('researchProjects'),
+  createProject: (name: string) => call<ResearchProject>('researchProjectCreate', { name }),
+  renameProject: (id: string, name: string) => call<ResearchProject>('researchProjectRename', { id, name }),
+  deleteProject: (id: string) => call<{ ok: boolean }>('researchProjectDelete', id),
+  renameConversation: (id: string, title: string) => call<ResearchTask>('researchConversationRename', { id, title }),
+  deleteConversation: (id: string) => call<{ ok: boolean; deleted: number }>('researchConversationDelete', id),
+  moveConversation: (id: string, projectId: string) => call<ResearchTask>('researchConversationMove', { id, projectId }),
+  pickFiles: async (): Promise<string[]> => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    if (bridge?.pickResearchFiles) return bridge.pickResearchFiles();
+    const input = window.prompt('输入要引用的文件绝对路径（每行一个，最多 5 个）：', '');
+    if (!input) return [];
+    return input.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  },
+  readFiles: (paths: string[]) => call<{ items: ResearchAttachment[]; errors: string[] }>('researchReadFiles', paths),
+  libraryPapers: (query: string) => call<ResearchLibraryPaper[]>('researchLibraryPapers', { query, limit: 40 }),
+  exportOutput: async (filename: string, content: string): Promise<{ path: string } | null> => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    if (bridge?.exportResearchOutput) return bridge.exportResearchOutput({ filename, content });
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { path: filename };
+  },
+  pickDataDirectory: async () => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    return bridge?.pickDataDirectory?.() || null;
+  },
+  setDataDirectory: async (dir: string) => {
+    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    if (!bridge?.setDataDirectory) throw new Error('请在桌面版更改数据目录');
+    return bridge.setDataDirectory(dir);
+  },
+};
 
 // 行为埋点（推荐系统的反馈信号）：失败静默，不阻塞交互
 export function track(type: string, payload: Record<string, unknown> = {}): void {

@@ -24,7 +24,10 @@ const server = http.createServer(async (req, res) => {
       let body = {};
       try { body = JSON.parse(raw || '{}'); } catch { /* ignore */ }
       try {
-        const result = await core.dispatch(body.method, body.args || []);
+        const args = body.args || [];
+        const result = body.method === 'researchKeySet'
+          ? core.setResearchApiKey(Array.isArray(args) ? args[0] : args)
+          : await core.dispatch(body.method, args);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ result }));
       } catch (err) {

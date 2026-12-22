@@ -1,37 +1,44 @@
 # PaperTok 技术文档
 
-> 本文档记录 PaperTok（arXiv 论文速览桌面应用）的架构、数据模型、接口、核心机制（推荐 / 缓存 / 池化预取 / 下载）的设计与实现细节、测试结论与后续路线。使用方式见同级 `README.md`。
+> 本文档记录 PaperTok（arXiv 论文速览桌面应用）的架构、数据模型、接口、核心机制（推荐 / 缓存 / 池化预取 / 下载 / 研究助手）的设计与实现细节、测试结论与后续路线。使用方式见同级 `README.md`。
 
 ## 1. 技术栈与选型
 
 | 层 | 技术 | 选型说明 |
 |---|---|---|
 | 桌面壳 | Electron 45（主进程 Node + preload + contextIsolation） | 对齐 Codex 桌面端技术栈；零原生模块编译 |
-| 主进程服务层 | `electron/core.js`（ESM，仅用 Node 标准库 + `fast-xml-parser` + `undici`） | 所有网络/存储/下载/推荐/缓存都在主进程，渲染进程不接触 Node |
-| 界面 | React 19 + TypeScript + Vite 8（`src/`），单页五页签（发现 / 探索 / 检索 / 收藏 / 下载） | 类型化 IPC 调用层 `src/api.ts` |
-| 存储 | 内置 `node:sqlite`、FTS5、WAL、事务 | 用户记录、行为事件、论文全文索引与目录快照持久化 |
+| 主进程服务层 | `electron/core.js`（ESM，Node 标准库 + `fast-xml-parser` + `undici` + `unpdf`） | 所有网络/存储/下载/推荐/缓存都在主进程，渲染进程不接触 Node |
+| 界面 | React 19 + TypeScript + Vite 8（`src/`），单页七页签（发现 / 探索 / 检索 / 收藏 / 下载 / 研究助手 / 设置） | 类型化 IPC 调用层 `src/api.ts` |
+| 研究助手 | `electron/research.js` + `fulltext.js` + `attach.js`（阶段状态机、PDF 解析、附件读取） | 自动检索、语义筛选、全文片段证据、结构化阅读笔记、多阶段分析与模型配置；详见 `docs/RESEARCH_AGENT.md` |
+| 存储 | 内置 `node:sqlite`、FTS5、WAL、事务 | 用户记录、行为事件、论文全文索引、目录快照与研究任务/报告持久化 |
 | 预览/调试 | `server.js` 提供静态 `dist/` + `POST /api/core` | 与 Electron 共用 `core.dispatch`；无桌面壳时可跑同一套前端 |
 | 网络 | `export.arxiv.org` 官方 API（Atom XML）、`arxiv.org/pdf` 下载；`paperswithcode.co/api/v1` 第二抓取渠道与目录同步；代理环境变量存在时用 `undici` 自带 fetch + ProxyAgent | 见 §5 |
 
-数据目录：Electron 与预览版统一为项目下 `arxiv_desktop\data\`（Electron 可用环境变量 `PAPERTOK_DATA` 覆盖）。
+数据目录：首次启动默认使用 `process.cwd()/data`。Electron 桌面偏好可保存用户选择的目录，`PAPERTOK_DATA` 环境变量优先并锁定目录；浏览器预览版默认仍使用 `process.cwd()/data`，也支持环境变量覆盖。
 
 ```
 arxiv_desktop/
 ├─ electron/
 │  ├─ core.js        # 调度/检索/信息流/收藏/下载/设置/统一 dispatch
+│  ├─ research.js    # 研究助手运行时：阶段状态机、任务/分组/模型配置、证据与引用校验
+│  ├─ fulltext.js    # 研究全文：arXiv PDF 下载缓存、按页解析、分块与 BM25 片段检索
+│  ├─ attach.js      # 引用文件读取：文本与 PDF 文本层提取
 │  ├─ recommend.js   # BM25 召回、Rocchio 画像、七维打分、MMR、理由
 │  ├─ lexical.js     # 词项提取、TF 向量、余弦与 Rocchio
 │  ├─ storage.js     # SQLite、FTS5、事务及旧 JSON 迁移
 │  ├─ cache.js       # 两级缓存（L1 内存 + L2 磁盘，TTL/SWR/single-flight/LRU；putRefs/pinned）
 │  ├─ pwc.js         # PwC 数据源（趋势/详情获取、归一化与合并规则、串行限速队列、pwcApiGet）
 │  ├─ catalog.js     # PwC 目录快照（方法/任务/任务分区/会议/趋势 分页同步、SQLite 目录快照读写）
-│  ├─ main.js        # Electron 主进程：窗口、ipcMain('core')、pick-directory、标题栏主题
-│  └─ preload.cjs    # contextBridge：papertok.invoke / papertok.pickDirectory
-├─ src/              # React 界面（pages: Feed/Explore/Search/Library；components: PaperDetail/DownloadTray）
+│  ├─ feed-sync.js   # 最新页刷新与历史分页游标合并
+│  ├─ main.js        # Electron 主进程：窗口、IPC（core/研究密钥与文件对话框/数据目录）、safeStorage
+│  └─ preload.cjs    # contextBridge 白名单
+├─ src/              # React 界面（pages: Feed/Explore/Search/Library/Downloads/Research/Settings；components: PaperDetail/DownloadTray/FolderPicker）
+├─ tests/            # node --test：research / recommendation / feed-sync
 ├─ scripts/          # net-diag.mjs 分层网络诊断（npm run diag:net）
+├─ docs/             # TECHNICAL.md / RESEARCH_AGENT.md
 ├─ server.js         # 本地预览服务器（静态 dist + /api/core）
 ├─ dist/             # Vite 构建产物
-└─ data/             # 运行时数据（papertok.sqlite、pdfs/）
+└─ data/             # 运行时数据（papertok.sqlite、pdfs/、fulltext/）
 ```
 
 ### 1.1 视觉设计（frontend-design：浅色 / 深色双主题）
@@ -57,8 +64,8 @@ core 出口：export.arxiv.org API（串行 3s + 双车道） / data/papertok.sq
 
 **启动时序（Electron）**
 
-1. `app.whenReady()` → `core.init(dataDir)`：打开 SQLite 并迁移旧 JSON、重建推荐共现图（`recommend.initRecommend`）、加载缓存（`cache.initCache`）、续传未完成下载；800ms 后低优先级触发 `prewarm()`。
-2. 注册 `ipcMain.handle('core')` 与 `ipcMain.handle('pick-directory')`（系统文件夹选择框）。
+1. `app.whenReady()` → `core.init(dataDir)`：打开 SQLite 并迁移旧 JSON、重建推荐共现图（`recommend.initRecommend`）、加载缓存（`cache.initCache`）、初始化研究运行时（`research.initResearch`，将上次未结束的 `running` 任务标记为 `interrupted`）、续传未完成下载；800ms 后低优先级触发 `prewarm()`。
+2. 注册 `ipcMain.handle('core')` 以及研究模型/密钥保存（`safeStorage` 加密到应用配置）、研究文件选择与导出、数据目录选择、标题栏主题等白名单通道，并按配置 id 解密加载研究模型 API Key。
 3. 创建 `BrowserWindow`（`contextIsolation: true`、`nodeIntegration: false`、`preload.cjs`），加载 `dist/index.html`；外链由 `setWindowOpenHandler` 交给系统浏览器。
    - **隐藏系统标题栏**：Windows/Linux 使用 `titleBarStyle: 'hidden'` + `titleBarOverlay`（原生最小化/最大化/关闭按钮以主题色覆盖层绘制于右上角，高 46px）；macOS 使用 `titleBarStyle: 'hiddenInset'`。`preload` 暴露 `setTitleBarTheme(theme)` → `ipcMain.handle('set-titlebar-theme')` → `win.setTitleBarOverlay(...)`，`App` 主题 effect 同步浅色 `#ECEEE5/#17202A` 与深色 `#0F151B/#ECE8DD` 配色。
    - **刷新快捷键**：`main.js` 在 `win.webContents` 的 `before-input-event` 中拦截 `F5`（以及 `Ctrl+R` / macOS `Cmd+R`），`event.preventDefault()` 后调用 `webContents.reload()`（忽略长按自动重复）；不依赖默认菜单的 Reload 加速键，隐藏标题栏后同样可用。
@@ -101,7 +108,11 @@ Papers with Code 目录快照（`electron/catalog.js` 通过 SQLite 事务读写
 
 ### 3.4 PDF 目录
 
-默认 `data/pdfs/<arxiv_id>.pdf`；可在「收藏」页「更改目录…」改为任意可写目录（Electron 弹系统文件夹选择框，预览模式为路径输入框）；「恢复默认」清空 `settings.downloadDir`。
+默认 `data/pdfs/<arxiv_id>.pdf`；可在「设置 → 数据存储」管理 PDF 目录（Electron 弹系统文件夹选择框，浏览器预览可输入目录路径）。恢复默认会清空 `settings.downloadDir`。已下载文件不会自动移动。研究助手全文处理使用独立的 `data/fulltext/` 缓存（见 §3.5），与用户主动下载的 PDF 目录分开。
+
+### 3.5 研究助手数据
+
+复用 `records` 表：`research.tasks` 保存任务/对话轮次（问题、模型、阶段、候选、证据快照、全文片段、结构化阅读笔记、子主题/全局分析、报告与事件），`research.projects` 保存分组，`research.models` 保存多模型配置列表，`research.settings` 保存当前生效的 `{ baseUrl, model }`。API Key 不进入数据库：桌面端按配置 id 使用 `safeStorage` 加密写入应用配置，浏览器预览端仅保存在预览进程内存。研究全文 PDF 与按页解析文本缓存于 `data/fulltext/<id>.pdf` 与 `<id>.v1.json`，随数据目录迁移复制；数据迁移前会检查研究/下载/缓存等在途操作。完整流程与字段见 `docs/RESEARCH_AGENT.md`。
 
 ## 4. 服务层接口（IPC 白名单）
 
@@ -131,8 +142,17 @@ Papers with Code 目录快照（`electron/catalog.js` 通过 SQLite 事务读写
 | `openDownloadsDir` / `setDownloadDir` / `resetDownloadDir` | — | 打开/校验并保存/恢复默认下载目录 |
 | `trackEvent` | `{type, paper?, dwellMs?, query?, areaId?, note?}` | 推荐行为埋点，白名单 10 类事件 |
 | `getStats` / `clearCache` / `getCacheStats` | — | 全局统计（含 cache 统计）/ 清空缓存 / 缓存统计 |
+| `getNetworkInfo` | — | 当前代理配置与网络诊断信息 |
+| `getDataDirectory` | — | `{ dataDir }` 当前数据目录（迁移走 Electron `set-data-directory`） |
+| `researchSettingsGet` / `researchSettingsSet` | — / `{ baseUrl, model, apiKey? }` | 当前模型设置 / 保存单模型配置（兼容接口） |
+| `researchStart` / `researchResume` / `researchCancel` | 见 `docs/RESEARCH_AGENT.md` | 启动任务 / 从失败或中断阶段继续 / 取消任务 |
+| `researchList` / `researchGet` | — / 任务 ID | 任务摘要列表 / 完整任务（含证据、片段、笔记、分析、报告） |
+| `researchProjects` / `researchProjectCreate` / `researchProjectRename` / `researchProjectDelete` | 见 `docs/RESEARCH_AGENT.md` | 研究分组查询/创建/重命名/删除 |
+| `researchConversationRename` / `researchConversationDelete` / `researchConversationMove` | 任务 ID 与参数 | 对话重命名 / 删除整段会话 / 移动分组 |
+| `researchModelList` / `researchModelSave` / `researchModelRemove` / `researchModelActivate` | 见 `docs/RESEARCH_AGENT.md` | 多模型配置查询/保存/删除/切换当前 |
+| `researchLibraryPapers` / `researchReadFiles` | `{ query?, limit? }` / `paths: string[]` | 本地库论文候选 / 读取引用文件（≤5 个，文本与 PDF 文本层） |
 
-Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-directory')` → `dialog.showOpenDialog({properties:['openDirectory','createDirectory']})`。
+Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-directory')` → `dialog.showOpenDialog({properties:['openDirectory','createDirectory']})`；另有研究相关通道 `save-research-api-key`、`save-research-config`、`save-research-model`、`remove-research-model`、`pick-research-files`、`export-research-output`，以及数据目录与标题栏主题通道 `pick-data-directory`、`set-data-directory`、`set-titlebar-theme`。
 
 ## 5. arXiv 抓取与调度
 
@@ -401,6 +421,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 - 流式下载：`res.body.getReader()` 逐块累计 `got/total/pct`，写入 `state.progress[id]`，每 800ms 节流写盘；完成后 `Buffer.concat`、校验 `%PDF-`、写 `.pdf` 并记录 `path/bytes`。
 - 串行单线程队列 + 1.5s 间隔；`getDownloads` 对 downloading 项附带 `progress`；失败保留 error，可重试（再次点击/「重试失败」）。
 - **前端**：`DownloadTray`（右下角，1.2s 轮询，跨页面可见，点击跳「下载」页）与独立的 **「下载」页签**（`DownloadsPage.tsx`：状态标签、进度条、已下/总字节、失败原因+重试、保存位置、更改目录/恢复默认/打开目录；仅可见时轮询，有活动任务 1s、空闲 3s）。任务从有到无时顶部 toast 提示。下载管理不再放在「收藏」页。
+- **研究助手全文**：`fulltext.js` 使用独立下载链路顺序拉取 arXiv PDF（单文件 ≤40MB、超时 60s、相邻请求间隔 ≥1.2s），缓存为 `data/fulltext/<id>.pdf`，按页解析文本缓存为 `<id>.v1.json`；与用户主动下载队列互不影响。
 
 ## 11. 测试与验证记录
 
@@ -413,10 +434,12 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 - 真实接口（见 §9.5 表）：池化切片/本地过滤/已读排除/后台预取/推荐理由/缓存命中/磁盘复用 全部验证。
 - 历史功能：PDF 流式进度（50%→56% 单调）、文件 `%PDF-` 校验与大小、收藏/笔记、下载目录自定义与持久化（默认、中文嵌套路径、非法目录拒绝、重置）。
 - 无头 Chrome 截图验证过基本卡片界面（`preview.png`，引入推荐/缓存改动之前的版本）。
+- 研究助手（2026-12）：`node --test tests/*.test.mjs` 共 36 项全部通过，覆盖多模型配置与密钥隔离、附件与引用论文、分组/任务管理、PDF 按页提取/分块/BM25 片段检索、全文片段引用校验与失败降级、结构化阅读笔记与多阶段分析及断点续跑；`tsc --noEmit`、`vite build` 通过；Electron 临时数据端到端验证了工作台交互、产出面板、片段引用跳转、笔记与分析渲染及滚动行为。
 
 **尚未验证 / 待补**
 
-- Electron 窗口内交互（理由条、徽标、不感兴趣滑出、下载托盘布局）未做可视化截图验证；需在 Electron 二进制可用后实操确认。
+- 当前网络环境未能直连真实 arXiv PDF 下载，全文链路使用合成多页 PDF 验证解析、片段检索与降级；真实论文排版提取质量需在本机运行任务确认。
+- 远程模型服务兼容性、语义筛选/阅读笔记/报告生成质量需结合用户实际配置验证。
 - 完整指标（nDCG/CTR 等）无真实用户数据，需上线后按 §7.5 采集与 A/B。
 - 下载并发（设计中的方案 A）、请求取消（AbortController）、代理 Agent 进程级复用尚未实现。
 
@@ -428,3 +451,5 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 4. **缓存设置**：`settings.cacheMaxEntries`/`cacheEnabled` 已有后端支持，界面暂无入口（由 SQLite 设置记录保存）；`settings.feedCount` 等偏好目前在前端 `localStorage`。
 5. **导出与多端**：收藏导出（BibTeX/TXT/CSV）目前为前端 Blob 下载；没有云同步（本地优先）。
 6. **API 合规红线**：任何情况下不要对 export API 开多路并发；下载并发若启用也需保持独立队列与间隔。
+7. **研究检索缓存**：arXiv 检索池缓存 `freshTtl = Number.MAX_SAFE_INTEGER`，研究检索同一查询式不会自动感知之后新发表的论文；可增加 TTL/强制刷新策略，并评估接入 OpenAlex、Semantic Scholar 作为补充来源。
+8. **研究全文与语义**：全文仅解析 PDF 文本层（不做 OCR、表格/公式结构化），页码为 PDF 页序；语义筛选、阅读笔记与引用语义支持度依赖模型判断，引用校验只验证编号与片段存在；阅读笔记逐篇顺序调用，单任务模型调用上限 18 次，成本与延迟随论文数增长。

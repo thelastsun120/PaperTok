@@ -19,6 +19,7 @@ const DEFAULTS = {
 };
 
 export const CACHE_TTLS = { feed: DEFAULTS.freshFeed, search: DEFAULTS.freshSearch, pool: DEFAULTS.freshPool, empty: DEFAULTS.freshEmpty };
+export const isCacheBusy = () => inflight.size > 0;
 
 let dir = '';
 let storage = null;
