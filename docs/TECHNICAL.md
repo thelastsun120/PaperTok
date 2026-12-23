@@ -43,7 +43,7 @@ arxiv_desktop/
 
 ### 1.1 视觉设计（frontend-design：浅色 / 深色双主题）
 
-- **概念**：「文献卡片盒 / Risograph 索引卡」——冷灰绿纸面 + 墨色文字 + 墨蓝主色 + 朱柿/苔绿少量强调；论文标题用衬线（Source Serif 4 / Noto Serif SC → Georgia/SimSun 回退），界面用无衬线（Bahnschrift / Segoe UI / 微软雅黑）。2px 小圆角；硬投影只保留在主卡片（`--shadow-card: 8px 8px 0`）与「下一条」/主按钮（`--shadow-ink`）；无毛玻璃、无渐变装饰、无 emoji。纸张底色上用 `--bg-glow-a / --bg-glow-b` 叠加极淡的钴蓝（右上）与朱柿（左下）角落晕染，避免大面积平涂单调。品牌标记 `.brand .dot` 改为双色书签条（钴蓝 + 底部朱柿）。
+- **概念**：「文献卡片盒 / Risograph 索引卡」——冷灰绿纸面 + 墨色文字 + 墨蓝主色 + 朱柿/苔绿少量强调；论文标题与版块标题用衬线（Source Serif 4 / Noto Serif SC → Songti SC → Georgia → 微软雅黑回退），界面与长文用系统无衬线（Segoe UI Variable / Segoe UI → PingFang SC / 微软雅黑 → Noto Sans SC），正文基准 15px / 1.68，研究助手报告 15px / 1.88，最小元信息字号 11–12px。2px 小圆角；硬投影只保留在主卡片（`--shadow-card: 8px 8px 0`）与「下一条」/主按钮（`--shadow-ink`）；无毛玻璃、无渐变装饰、无 emoji。纸张底色上用 `--bg-glow-a / --bg-glow-b` 叠加极淡的钴蓝（右上）与朱柿（左下）角落晕染，避免大面积平涂单调。品牌标记 `.brand .dot` 改为双色书签条（钴蓝 + 底部朱柿）。
 - **信息层次与留白（v0.6 精修）**：页面左右 28px / 顶部 28px 留白；工具栏（`.feed-opts`、`.dl-summary`）收敛为 `1px solid var(--rule-soft)` 的浅底横条，替代多条通栏横线；`.meta-grid.compact`（发现详情 / 检索结果 / 收藏卡片共用）改为无边框浅色条；`.tldr` 改为 `rule` 细边 + 软底色，标签去描边改三色 wash 色块；`.paper-card` 内边距 26/32px，操作行以 `rule-soft` 细线与上方分隔，`不感兴趣` 退到右侧弱化；空态 / 骨架改为 `rule` 虚线浅底。
 - **组件节奏统一**：控件高度基准化——小按钮 28px、普通按钮 32px、工具栏 select 28px、检索栏 select/按钮 34px、收藏夹输入 30px、收藏卡片下拉 28px；禁用主按钮改为浅灰底 + 弱文字（不再出现半透明蓝块）；交互 hover 统一为描边变墨色 + 轻投影，仅主操作保留品牌硬投影。
 - **探索页**：`Top Domain / Trending Domain` 子标题改为墨色小标题 + 钴蓝/朱柿方块标记（不再全大写蓝色）；历史 `近30天 N` 橙色药丸改为朱柿纯文字，论文数改为中性纯文字；`Method Library / Task Library` 卡片重构为「标题（衬线无）/ 简介 2 行 / 底部数据行」，趋势分、论文数、年份放到底部弱化展示，减少每张卡片右上角的重复色块；会议年份改为中性数字；领域 / 研究者 / 顶会 chips 统一 `rule` 描边 + hover 墨色填充，去除逐 chip 的位移硬投影。
