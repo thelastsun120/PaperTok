@@ -50,7 +50,8 @@ arxiv_desktop/
 - **浅色主题**（`:root`）：`--paper #ECEEE5` / `--sheet #FBFAF4` / `--ink #17202A` / `--cobalt #2B45D4` / `--persimmon #E4552F` / `--moss #1B7A58`；硬投影墨蓝。
 - **深色主题**（`:root[data-theme="dark"]`）：夜读卡片盒——`--paper #0F151B` / `--sheet #172029` / `--ink #ECE8DD`（暖纸白）/ `--cobalt #6C86FF` / `--persimmon #FF7B58` / `--moss #42C093`；高亮色上文字改用 `--on-accent #0E1524` 保证对比；卡片硬投影改为 `#3B4FB8`；下载托盘在深色下反转为浅色便签（tray 独立 token）。所有颜色通过 CSS 变量，`data-theme` 切换无重渲染。
 - **主题切换**：`App.tsx` 的 `theme` 状态（`initialTheme`：`?theme=` 查询参数 → `localStorage['pt.theme']` → 系统 `prefers-color-scheme`），写入 `<html data-theme>` 并记忆；顶栏右侧 `.theme-btn`（`◐ 深色/浅色`）切换。`index.html` 头部内联脚本在首帧前设置 `data-theme`，避免深色启动闪白。
-- **交互与可达性**：`:focus-visible` 钴蓝 2px 描边；`prefers-reduced-motion` 关闭动画；响应式断点 820px；卡片切换保留 `slipInBottom/Top` 一个编排动效；`#explore/#search/#library/#downloads` 哈希可直达页签。
+- **交互与可达性**：`:focus-visible` 钴蓝 2px 描边；`prefers-reduced-motion` 关闭动画；响应式断点 820px；卡片切换保留 `slipInBottom/Top` 一个编排动效；`#explore/#search/#library/#downloads` 哈希可直达页签；全局 Toast 带 `role="status"` / `role="alert"` 与重播动画。
+- **研究助手视觉与交互精修**：报告改用 `src/components/ReportMarkdown.tsx` 渲染 Markdown（标题、表格、代码块、列表、引用块、粗斜体、行内 KaTeX 公式与 `[E#]` / `[E#.#]` 引用胶囊，不注入未转义 HTML）；非完成任务显示七阶段步骤条（全文/笔记阶段含子进度），状态以 `data-status` 胶囊与状态点区分；执行记录超过 6 条在非运行态折叠、候选论文默认折叠（`Disclosure` 保持用户手动开合不被轮询重置）；引用跳转平滑滚动并对证据卡与目标片段加闪光高亮；阅读/选文弹窗支持 Esc 与遮罩点击关闭（阅读器打开自动聚焦正文），产出抽屉支持 Esc 关闭；输入框 `field-sizing: content` 自动增高（带 `@supports` 回退）；欢迎页提供 3 张示例问题卡片，骨架屏带微光扫过，窄屏（≤560px）阶段条与顶栏 48px 紧凑适配，全部新动效遵循 `prefers-reduced-motion`。
 - **文件**：`src/styles.css`（全部 token 与组件样式，双主题）、`src/App.tsx`（主题/页签状态）、`index.html`（首帧主题脚本）；预览图 `preview.png`（浅色）、`preview-dark.png`（深色）。
 
 ## 2. 运行时架构与调用链

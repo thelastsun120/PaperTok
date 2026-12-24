@@ -48,11 +48,12 @@ export default function App() {
   const [taxonomy, setTaxonomy] = useState<Taxonomy | null>(null);
   const [favorites, setFavorites] = useState(0);
   const [dlCounts, setDlCounts] = useState<Record<string, number>>({});
-  const [toast, setToast] = useState<{ msg: string; kind: ToastKind } | null>(null);
+  const [toast, setToast] = useState<{ msg: string; kind: ToastKind; id: number } | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const toastSeq = useRef(0);
   const prevActiveRef = useRef(0);
 
-  const showToast = useCallback<ToastFn>((msg, kind = 'ok') => setToast({ msg, kind }), []);
+  const showToast = useCallback<ToastFn>((msg, kind = 'ok') => setToast({ msg, kind, id: ++toastSeq.current }), []);
 
   // 应用主题到 <html data-theme="…"> 并记忆；同时同步窗口按钮覆盖层配色
   useEffect(() => {
@@ -211,7 +212,9 @@ export default function App() {
 
       <DownloadTray onOpen={() => setTab('downloads')} />
 
-      <div className={`toast ${toast ? `show ${toast.kind === 'ok' ? '' : toast.kind}` : ''}`}>{toast?.msg}</div>
+      <div className={`toast ${toast ? `show ${toast.kind === 'ok' ? '' : toast.kind}` : ''}`}>
+        {toast && <span key={toast.id} className="toast-msg" role={toast.kind === 'err' ? 'alert' : 'status'} aria-live={toast.kind === 'err' ? 'assertive' : 'polite'}>{toast.msg}</span>}
+      </div>
     </div>
   );
 }

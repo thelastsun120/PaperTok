@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { errMsg, researchApi } from '../api';
+import { ReportMarkdown } from '../components/ReportMarkdown';
 import type {
   ResearchAttachment, ResearchLibraryPaper, ResearchModelList, ResearchProject, ResearchStatus, ResearchTask, ResearchTaskSummary,
 } from '../types';
@@ -8,6 +9,28 @@ import type {
 const STATUS: Record<ResearchStatus, string> = {
   running: '研究中', awaiting_selection: '待选论文', completed: '已完成', failed: '失败', interrupted: '中断', cancelled: '已取消',
 };
+const STAGES: { key: ResearchTask['phase']; label: string }[] = [
+  { key: 'plan', label: '规划' },
+  { key: 'search', label: '检索' },
+  { key: 'select', label: '筛选' },
+  { key: 'fulltext', label: '全文' },
+  { key: 'notes', label: '笔记' },
+  { key: 'analyze', label: '分析' },
+  { key: 'report', label: '报告' },
+];
+
+// 非受控初始展开的折叠面板：用户手动展开/收起后，轮询刷新不会重置其开合状态
+function Disclosure({ className = '', summary, children, defaultOpen = false }: {
+  className?: string; summary: ReactNode; children: ReactNode; defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <details className={className} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{summary}</summary>
+      {children}
+    </details>
+  );
+}
 const MAX_ATTACHMENTS = 5;
 const MAX_REFERENCED = 12;
 
@@ -157,7 +180,30 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
   const latestTurn = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const readerRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const anchoredRef = useRef('');
+
+  // Esc 依次关闭最上层弹层 / 抽屉 / 窄屏侧栏
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (reading) { setReading(null); setNotice(''); }
+      else if (pickerOpen) setPickerOpen(false);
+      else if (outputsOpen) setOutputsOpen(false);
+      else if (sidebarOpen) setSidebarOpen(false);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [reading, pickerOpen, outputsOpen, sidebarOpen]);
+
+  // 阅读弹层打开后聚焦正文，立即可用方向键 / PageUp / PageDown 滚动
+  useEffect(() => {
+    if (!reading) return;
+    const timer = window.setTimeout(() => readerRef.current?.focus({ preventScroll: true }), 30);
+    return () => window.clearTimeout(timer);
+  }, [reading]);
 
   const loadIndex = useCallback(async () => {
     const [nextTasks, nextProjects, nextModels] = await Promise.all([
@@ -467,7 +513,13 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
     const offset = center ? Math.max(0, (scroller.clientHeight - targetRect.height) / 2) : 12;
     const top = targetRect.top - scrollerRect.top + scroller.scrollTop - offset;
     scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    detail.classList.remove('flash');
+    void detail.offsetWidth;
+    detail.classList.add('flash');
+    window.setTimeout(() => detail.classList.remove('flash'), 1800);
     if (passageId) {
+      target.classList.remove('active');
+      void target.offsetWidth;
       target.classList.add('active');
       window.setTimeout(() => target.classList.remove('active'), 1800);
     }
@@ -560,9 +612,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
       if (reader) openEvidenceInReader(id, passageId); else openEvidence(id, passageId);
     };
     return <>
-      <article className="research-report">{turn.report.split(/(\[E\d+(?:\.\d+)?\])/g).map((part, idx) => /^\[E\d+(?:\.\d+)?\]$/.test(part)
-        ? <button type="button" className="research-citation" key={idx} onClick={() => jump(part.slice(1, -1))}>{part}</button>
-        : part)}</article>
+      <article className="research-report"><ReportMarkdown text={turn.report} onCitation={jump} /></article>
       {renderAnalysis(turn)}
       {!!turn.evidence.length && <section className="research-sources research-sources-cited"><h2>引用证据</h2>{turn.evidence.map((item) => <details key={item.id} id={`${prefix}-${turn.id}-${item.id}`} className="research-evidence">
         <summary>[{item.id}] {item.title}{item.passages?.length ? ` · 全文片段 ${item.passages.length} 条` : ''}</summary>
@@ -597,6 +647,26 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
   const canSubmit = !busy && settingsReady && !canCancel && (!selectedId || !!task) && question.trim().length >= 4;
   const projectName = projects.find((project) => project.id === (task ? task.projectId : projectId))?.name || '未分类';
   const outputTurns = [...displayedTurns, ...(task ? [task] : [])].filter((turn) => !!turn.report).sort((a, b) => b.createdAt - a.createdAt);
+
+  const phaseIdx = task ? STAGES.findIndex((stage) => stage.key === task.phase) : 0;
+  const activeStage = phaseIdx < 0 ? 0 : phaseIdx;
+  const ftProcessed = task ? task.evidence.filter((item) => !!item.fulltextStatus).length : 0;
+  const ftTotal = task ? (task.fulltextSummary?.total || task.evidence.length) : 0;
+  const noteDone = task ? task.evidence.filter((item) => !!item.noteStatus).length : 0;
+  const noteTotal = task ? task.evidence.length : 0;
+  const stageSub = (key: ResearchTask['phase']) => {
+    if (key === 'fulltext' && ftTotal > 0) return `${Math.min(ftProcessed, ftTotal)}/${ftTotal}`;
+    if (key === 'notes' && noteTotal > 0) return `${noteDone}/${noteTotal}`;
+    if (key === 'search' && task?.papers.length) return `${task.papers.length} 篇`;
+    return '';
+  };
+  const renderEventList = (events: ResearchTask['events'], live: boolean) => (
+    <div className="research-events" aria-live={live ? 'polite' : 'off'}>
+      {events.map((event, idx) => (
+        <div key={event.sequence} className={live && idx === events.length - 1 ? 'current' : ''}><i />{event.message}</div>
+      ))}
+    </div>
+  );
 
   function newConversation() {
     setSelectedId(null);
@@ -651,7 +721,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
             </form>
             : <div key={item.id} className={`research-chat-item${selectedId === item.id ? ' active' : ''}`}>
               <button className="research-chat-main" onClick={() => { setSelectedId(item.id); setSource(item.source); setQuestion(''); setError(''); setSidebarOpen(false); }}>
-                <span>{taskName(index.get(item.conversationId || item.id) || item)}</span><small>{STATUS[item.status]}</small>
+                <span>{taskName(index.get(item.conversationId || item.id) || item)}</span><small data-status={item.status}><i className="status-dot" aria-hidden="true" />{STATUS[item.status]}</small>
               </button>
               <div className="research-chat-actions">
                 <button title="重命名任务" aria-label={`重命名任务 ${taskName(item)}`} onClick={() => setTaskRename({ id: item.id, title: taskName(index.get(item.conversationId || item.id) || item) })}>✎</button>
@@ -674,12 +744,24 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
           </div>
           {task && <div className="research-header-actions">
             <button type="button" className="research-output-btn" aria-expanded={outputsOpen} onClick={() => { setOutputsOpen((value) => !value); setReading(null); }}>产出{outputTurns.length ? ` (${outputTurns.length})` : ''}</button>
-            <span className="research-status">{STATUS[task.status]}</span>
+            <span className="research-status" data-status={task.status}><i aria-hidden="true" />{STATUS[task.status]}</span>
           </div>}
         </header>
         <div className="research-chat-scroll" ref={scrollRef}>
-          {!task ? <div className="research-welcome">{selectedId ? <p role="status">正在加载任务…</p> : <><h1>想研究什么问题？</h1>
-            {!settingsReady && <button className="research-config-hint" onClick={onSettings}>配置模型服务</button>}</>}</div>
+          {!task ? <div className="research-welcome">{selectedId ? <p role="status"><span className="spinner" /> 正在加载任务…</p> : <>
+            <h1>想研究什么问题？</h1>
+            <p className="research-welcome-sub">自动检索最新论文、解析 PDF 全文并生成带片段引用的中文研究报告</p>
+            {!settingsReady && <button className="research-config-hint" onClick={onSettings}>配置模型服务 →</button>}
+            <div className="research-starter-grid">
+              {[
+                { tag: '前沿速览', text: '梳理近期多模态大模型在视频理解方向的代表性进展与主要分歧' },
+                { tag: '方法对比', text: '对比强化学习后训练中 GRPO 及其改进方法的效果与适用场景' },
+                { tag: '专题综述', text: '总结检索增强生成在缓解模型幻觉方面的技术路线与评估基准' },
+              ].map((item) => <button type="button" className="research-starter-card" key={item.tag} onClick={() => { setQuestion(item.text); setError(''); composerInputRef.current?.focus(); }}>
+                <span>{item.tag}</span><p>{item.text}</p>
+              </button>)}
+            </div>
+          </>}</div>
             : <div className="research-conversation">
               {displayedTurns.map((turn) => <section key={turn.id} className="research-previous-turn">
                 <div className="research-user-message">{turn.question}</div>
@@ -690,17 +772,29 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
               {renderTurnRefs(task)}
               <div className="research-assistant-message">
                 <div className="assistant-heading"><span className="assistant-glyph">P</span><span>PaperTok 研究助手</span><span className="research-source-tag">{task.source === 'local' ? '本地论文库' : 'arXiv'} · {task.model?.model}</span></div>
-                <div className="research-events" aria-live="polite">{task.events.map((event) => <div key={event.sequence} className={event.node === task.currentNode ? 'current' : ''}><i />{event.message}</div>)}</div>
+                {task.status !== 'completed' && <div className="research-stages" aria-label={`当前阶段：${STAGES[activeStage].label}`}>
+                  {STAGES.map((stage, idx) => <div key={stage.key} className={`research-stage${idx < activeStage ? ' done' : idx === activeStage ? ' current' : ''}`}>
+                    <span className="research-stage-node">{idx < activeStage ? '✓' : idx + 1}</span>
+                    <span className="research-stage-label">{stage.label}{idx === activeStage && stageSub(stage.key) && <em>{stageSub(stage.key)}</em>}</span>
+                  </div>)}
+                </div>}
+                {task.events.length > 6 && task.status !== 'running'
+                  ? <Disclosure className="research-events-history" summary={<>过程记录 <span>{task.events.length} 条</span><small>最新：{task.events.at(-1)?.message}</small></>}>
+                    {renderEventList(task.events, false)}
+                  </Disclosure>
+                  : renderEventList(task.events, task.status === 'running')}
                 {!!task.queries.length && <details className="research-query-details"><summary>检索方案 · {task.queries.length} 条</summary><ul>{task.queries.map((query) => <li key={query}>{query}</li>)}</ul></details>}
                 {task.error && <div className="research-error" role="alert">{task.error}</div>}
                 {canResume && <div className="research-actions"><button className="btn primary" disabled={busy} onClick={() => void control('resume')}>
                   {task.status === 'awaiting_selection' ? '自动语义选文并继续' : '从已保存进度继续'}
                 </button>{task.status === 'awaiting_selection' && <span>将交由模型自动筛选论文。</span>}</div>}
-                {task.report && <><p className="research-note">基于摘要、全文片段与多阶段分析生成。引用编号已核对，结论仍需对照原文复核。</p>{renderReport(task)}</>}
-                {!!task.papers.length && <section className="research-sources"><h2>检索到的候选论文 <span>{task.papers.length}</span></h2>{task.papers.map((paper) => <div className="research-paper" key={paper.arxiv_id}>
-                  <a href={paper.abs_url} target="_blank" rel="noreferrer"><b>{paper.title}{paper.referenced && <span className="research-ref-badge">已引用</span>}</b><span>{paper.arxiv_id}　{paper.authors.join(', ')}　{paper.published?.slice(0, 10)}</span></a>
-                  <details><summary>摘要</summary><p>{paper.abstract}</p></details>
-                </div>)}</section>}
+                {task.report && <><p className="research-note">基于摘要、全文片段与多阶段分析生成。点击正文中的蓝色编号可定位对应证据片段。</p>{renderReport(task)}</>}
+                {!!task.papers.length && <Disclosure className="research-candidates research-sources" summary={<span className="research-candidates-title">检索到的候选论文 <span>{task.papers.length}</span></span>}>
+                  <div className="research-candidates-list">{task.papers.map((paper) => <div className="research-paper" key={paper.arxiv_id}>
+                    <a href={paper.abs_url} target="_blank" rel="noreferrer"><b>{paper.title}{paper.referenced && <span className="research-ref-badge">已引用</span>}</b><span>{paper.arxiv_id}　{paper.authors.join(', ')}　{paper.published?.slice(0, 10)}</span></a>
+                    <details><summary>摘要</summary><p>{paper.abstract}</p></details>
+                  </div>)}</div>
+                </Disclosure>}
               </div>
             </div>}
         </div>
@@ -715,7 +809,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
               <button type="button" aria-label={`移除论文 ${paper.title}`} onClick={() => setReferencedPapers((items) => items.filter((entry) => entry.arxiv_id !== paper.arxiv_id))}>×</button>
             </span>)}
           </div>}
-          <textarea value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder={selectedId ? '继续追问…' : '描述你想研究的问题…'} rows={2} maxLength={1000} aria-label="研究问题" />
+          <textarea ref={composerInputRef} value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder={selectedId ? '继续追问…' : '描述你想研究的问题…'} rows={2} maxLength={1000} aria-label="研究问题" />
           <div className="research-composer-tools">
             <div>
               <button type="button" className="research-tool-btn" onClick={() => void addFiles()} disabled={busy || attachments.length >= MAX_ATTACHMENTS}>引用文件</button>
@@ -728,8 +822,11 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
               <label><span>来源</span><select value={source} onChange={(e) => setSource(e.target.value as 'local' | 'arxiv')}><option value="arxiv">arXiv（最新）</option><option value="local">本地库</option></select></label>
               {!selectedId && <><span className="composer-separator" /><label><span>分组</span><select value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">未分类</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label></>}
             </div>
-            {canCancel ? <button type="button" aria-label="取消研究" title="取消研究" disabled={busy} onClick={() => void control('cancel')}>▪</button>
-              : <button type="submit" aria-label={selectedId ? '发送追问' : '开始研究'} title={settingsReady ? '发送' : '先在设置中配置模型'} disabled={!canSubmit}>↑</button>}
+            <div className="research-composer-send">
+              <span className="composer-hint" aria-hidden="true">Enter 发送</span>
+              {canCancel ? <button type="button" className="cancel-btn" aria-label="取消研究" title="取消研究" disabled={busy} onClick={() => void control('cancel')}>▪</button>
+                : <button type="submit" className="send-btn" aria-label={selectedId ? '发送追问' : '开始研究'} title={settingsReady ? '发送（Enter）' : '先在设置中配置模型'} disabled={!canSubmit}>↑</button>}
+            </div>
           </div>
         </form>
 
@@ -749,7 +846,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
           </div>
         </aside>}
 
-        {reading && <div className="research-modal-backdrop" role="dialog" aria-modal="true" aria-label="产出阅读">
+        {reading && <div className="research-modal-backdrop" role="dialog" aria-modal="true" aria-label="产出阅读" onMouseDown={(event) => { if (event.target === event.currentTarget) { setReading(null); setNotice(''); } }}>
           <section className="research-reader">
             <header>
               <div>
@@ -762,12 +859,12 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
                 <button type="button" aria-label="关闭阅读" onClick={() => { setReading(null); setNotice(''); }}>×</button>
               </div>
             </header>
-            <div className="research-reader-body" ref={readerRef}>{renderReport(reading, true)}</div>
+            <div className="research-reader-body" ref={readerRef} tabIndex={-1}>{renderReport(reading, true)}</div>
             {notice && <div className="research-reader-notice" role="status">{notice}</div>}
           </section>
         </div>}
 
-        {pickerOpen && <div className="research-modal-backdrop" role="dialog" aria-modal="true" aria-label="引用本地论文">
+        {pickerOpen && <div className="research-modal-backdrop" role="dialog" aria-modal="true" aria-label="引用本地论文" onMouseDown={(event) => { if (event.target === event.currentTarget) setPickerOpen(false); }}>
           <section className="research-picker">
             <header><strong>引用本地论文库论文</strong><button type="button" onClick={() => setPickerOpen(false)} aria-label="关闭论文选择">×</button></header>
             <input aria-label="搜索本地论文" placeholder="搜索标题、作者或 arXiv ID" value={pickerQuery} onChange={(event) => setPickerQuery(event.target.value)} autoFocus />
