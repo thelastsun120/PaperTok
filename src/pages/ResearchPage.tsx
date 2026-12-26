@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { errMsg, researchApi } from '../api';
 import { ReportMarkdown } from '../components/ReportMarkdown';
+import Icon from '../components/Icon';
 import type {
   ResearchAttachment, ResearchLibraryPaper, ResearchModelList, ResearchProject, ResearchStatus, ResearchTask, ResearchTaskSummary,
 } from '../types';
@@ -31,6 +32,7 @@ function Disclosure({ className = '', summary, children, defaultOpen = false }: 
     </details>
   );
 }
+
 const MAX_ATTACHMENTS = 5;
 const MAX_REFERENCED = 12;
 
@@ -40,6 +42,10 @@ function taskName(task: { title?: string; question: string }): string {
 
 function formatTime(ms: number): string {
   try { return new Date(ms).toLocaleString(); } catch { return ''; }
+}
+
+function formatShortDate(ms: number): string {
+  try { return new Date(ms).toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' }); } catch { return ''; }
 }
 
 function formatSize(bytes: number): string {
@@ -155,6 +161,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
   const [projects, setProjects] = useState<ResearchProject[]>([]);
   const [projectId, setProjectId] = useState('');
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [taskQuery, setTaskQuery] = useState('');
   const [projectNameDraft, setProjectNameDraft] = useState<string | null>(null);
   const [projectRename, setProjectRename] = useState<{ id: string; name: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -567,8 +574,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
     return <section className="research-analysis">
       {(global || subtopics.length > 0) && <>
         <h2 className="research-analysis-title">多阶段分析</h2>
-        {global && <div className="research-analysis-panel">
-          <h3>全局综合分析</h3>
+        {global && <Disclosure className="research-analysis-panel research-analysis-collapsible" summary={<>全局综合分析<span>概况、共识与研究空白</span></>}>
           {field('整体研究概况', global.overview)}
           {list('研究共识', global.consensus)}
           {list('核心争议', global.controversies)}
@@ -577,7 +583,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
           {field('方法演进', global.methodTrends)}
           {field('子主题差异', global.subtopicDifferences)}
           {field('总结与展望', global.outlook)}
-        </div>}
+        </Disclosure>}
         {subtopics.map((analysis) => <details key={analysis.id} className="research-analysis-panel research-analysis-collapsible">
           <summary>子主题：{analysis.subtopic}<span>{analysis.paperIds.join('、')}</span></summary>
           {field('研究现状', analysis.status)}
@@ -611,11 +617,30 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
       const id = `${prefix}-${turn.id}-${evidenceId}`;
       if (reader) openEvidenceInReader(id, passageId); else openEvidence(id, passageId);
     };
+    const passageCount = turn.evidence.reduce((sum, item) => sum + (item.passages?.length || 0), 0);
+    const reportBody = <article className="research-report"><ReportMarkdown text={turn.report} onCitation={jump} /></article>;
     return <>
-      <article className="research-report"><ReportMarkdown text={turn.report} onCitation={jump} /></article>
+      {reader ? reportBody : <section className="research-deliverable" aria-label="研究报告">
+        <div className="research-deliverable-bar">
+          <div className="research-deliverable-summary">
+            <strong>研究报告</strong>
+            <span>{turn.evidence.length} 条证据 · {passageCount} 个全文片段 · 点击引用编号定位原文</span>
+          </div>
+          <div className="research-report-actions">
+            <button type="button" onClick={() => openReader(turn)} title="在独立阅读器中打开"><Icon name="expand" />阅读</button>
+            <button type="button" onClick={() => void copyReport(turn)} title="复制含证据清单的 Markdown"><Icon name="copy" />复制</button>
+            <button type="button" onClick={() => void exportReport(turn)} title="导出 .md 文件"><Icon name="download" />导出</button>
+          </div>
+        </div>
+        {reportBody}
+      </section>}
       {renderAnalysis(turn)}
-      {!!turn.evidence.length && <section className="research-sources research-sources-cited"><h2>引用证据</h2>{turn.evidence.map((item) => <details key={item.id} id={`${prefix}-${turn.id}-${item.id}`} className="research-evidence">
-        <summary>[{item.id}] {item.title}{item.passages?.length ? ` · 全文片段 ${item.passages.length} 条` : ''}</summary>
+      {!!turn.evidence.length && <section className="research-sources research-sources-cited"><h2>引用证据 <span>{turn.evidence.length}</span></h2>{turn.evidence.map((item) => <details key={item.id} id={`${prefix}-${turn.id}-${item.id}`} className="research-evidence">
+        <summary>
+          <span className="research-evidence-id">{item.id}</span>
+          <span className="research-evidence-name">{item.title}</span>
+          <span className="research-evidence-kind">{item.passages?.length ? `${item.passages.length} 个片段` : '摘要证据'}</span>
+        </summary>
         {item.passages?.length
           ? <>
             {item.passages.map((passage) => <div key={passage.id} id={`${prefix}-${turn.id}-${item.id}-p${passage.id}`} className="research-passage">
@@ -624,7 +649,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
             {item.text && <details className="research-evidence-abstract"><summary>论文摘要</summary><p>{item.text}</p></details>}
           </>
           : <p>{item.text}</p>}
-        <small>{item.paperId} · {item.passages?.length ? `全文${item.pageCount ? `（共 ${item.pageCount} 页）` : ''}` : '摘要'}{item.reason ? ` · 筛选理由：${item.reason}` : ''}{item.fulltextError ? ` · 全文未获取：${item.fulltextError}` : ''}</small>
+        <small>{item.paperId}{item.passages?.length && item.pageCount ? ` · PDF 共 ${item.pageCount} 页` : ''}{item.reason ? ` · 筛选理由：${item.reason}` : ''}{item.fulltextError ? ` · 全文未获取：${item.fulltextError}` : ''}</small>
       </details>)}</section>}
     </>;
   }
@@ -639,8 +664,10 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
     </div>;
   }
 
+  const normalizedTaskQuery = taskQuery.trim().toLowerCase();
   const filteredTasks = [...conversations.values()]
     .filter((item) => projectFilter === null || (item.projectId || '') === projectFilter)
+    .filter((item) => !normalizedTaskQuery || `${taskName(item)} ${item.question}`.toLowerCase().includes(normalizedTaskQuery))
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const canResume = !!task && ['awaiting_selection', 'failed', 'interrupted', 'cancelled'].includes(task.status);
   const canCancel = task?.status === 'running' || task?.status === 'awaiting_selection';
@@ -663,9 +690,12 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
   const renderEventList = (events: ResearchTask['events'], live: boolean) => (
     <div className="research-events" aria-live={live ? 'polite' : 'off'}>
       {events.map((event, idx) => (
-        <div key={event.sequence} className={live && idx === events.length - 1 ? 'current' : ''}><i />{event.message}</div>
+        <div key={event.sequence} className={live && idx === events.length - 1 ? 'current' : ''}><i /><span>{event.message}</span></div>
       ))}
     </div>
+  );
+  const renderQueries = (turn: ResearchTask) => !!turn.queries.length && (
+    <details className="research-query-details"><summary>检索方案 · {turn.queries.length} 条</summary><ul>{turn.queries.map((query) => <li key={query}>{query}</li>)}</ul></details>
   );
 
   function newConversation() {
@@ -683,16 +713,18 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
   function selectProject(id: string | null) {
     setProjectFilter(id);
     setProjectId(id || '');
+    setSidebarOpen(false);
   }
 
   return (
     <main className={`research-workspace${sidebarOpen ? ' sidebar-open' : ''}`}>
+      {sidebarOpen && <button type="button" className="research-sidebar-backdrop" aria-label="关闭分组与任务侧栏" onClick={() => setSidebarOpen(false)} />}
       <aside className="research-sidebar" id="research-sidebar" aria-label="分组和任务">
-        <button className="research-new" onClick={newConversation}><span aria-hidden="true">＋</span> 新建任务</button>
-        <div className="research-side-label">分组</div>
+        <button className="research-new" onClick={newConversation}><span className="research-new-icon"><Icon name="plus" /></span><span>新建研究任务</span></button>
+        <div className="research-side-label">工作空间</div>
         <div className="research-project-list">
-          <div className={`research-project-item${projectFilter === null ? ' active' : ''}`}><button onClick={() => selectProject(null)}>全部任务<span className="project-count">{conversations.size}</span></button></div>
-          <div className={`research-project-item${projectFilter === '' ? ' active' : ''}`}><button onClick={() => selectProject('')}>未分类</button></div>
+          <div className={`research-project-item${projectFilter === null ? ' active' : ''}`}><button aria-pressed={projectFilter === null} onClick={() => selectProject(null)}><span className="project-glyph"><Icon name="folder" /></span><span className="project-name">全部任务</span><span className="project-count">{conversations.size}</span></button></div>
+          <div className={`research-project-item${projectFilter === '' ? ' active' : ''}`}><button aria-pressed={projectFilter === ''} onClick={() => selectProject('')}><span className="project-glyph"><Icon name="folder" /></span><span className="project-name">未分类</span></button></div>
           {projects.map((project) => projectRename?.id === project.id
             ? <form className="research-project-form" key={project.id} onSubmit={(event) => void submitProjectRename(event)}>
               <input autoFocus aria-label="分组名称" placeholder="分组名称" maxLength={80} value={projectRename.name} onChange={(event) => setProjectRename({ id: project.id, name: event.target.value })} />
@@ -700,18 +732,23 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
               <button type="button" onClick={() => setProjectRename(null)} aria-label="取消重命名">×</button>
             </form>
             : <div className={`research-project-item${projectFilter === project.id ? ' active' : ''}`} key={project.id}>
-              <button onClick={() => selectProject(project.id)}><span className="project-glyph" aria-hidden="true">▱</span><span className="project-name">{project.name}</span><span className="project-count">{project.count || 0}</span></button>
-              <button className="project-delete project-rename" title="重命名分组" aria-label={`重命名分组 ${project.name}`} onClick={() => setProjectRename({ id: project.id, name: project.name })}>✎</button>
-              <button className="project-delete" title="删除分组" aria-label={`删除分组 ${project.name}`} onClick={() => void deleteProject(project)}>×</button>
+              <button aria-pressed={projectFilter === project.id} onClick={() => selectProject(project.id)}><span className="project-glyph"><Icon name="folder" /></span><span className="project-name">{project.name}</span><span className="project-count">{project.count || 0}</span></button>
+              <button className="project-delete project-rename" title="重命名分组" aria-label={`重命名分组 ${project.name}`} onClick={() => setProjectRename({ id: project.id, name: project.name })}><Icon name="edit" /></button>
+              <button className="project-delete" title="删除分组" aria-label={`删除分组 ${project.name}`} onClick={() => void deleteProject(project)}><Icon name="close" /></button>
             </div>)}
-          {projectNameDraft === null ? <button className="research-project-add" onClick={() => setProjectNameDraft('')}>＋ 新建分组</button>
+          {projectNameDraft === null ? <button className="research-project-add" onClick={() => setProjectNameDraft('')}><Icon name="plus" />新建分组</button>
             : <form className="research-project-form" onSubmit={(event) => void createProject(event)}>
               <input autoFocus aria-label="分组名称" placeholder="分组名称" maxLength={80} value={projectNameDraft} onChange={(event) => setProjectNameDraft(event.target.value)} />
               <button type="submit" disabled={busy || !projectNameDraft.trim()} aria-label="创建分组">✓</button>
               <button type="button" onClick={() => setProjectNameDraft(null)} aria-label="取消创建">×</button>
             </form>}
         </div>
-        <div className="research-side-label research-history-label">任务</div>
+        <div className="research-side-label research-history-label">研究任务<span className="research-label-count">{filteredTasks.length}</span></div>
+        <div className="research-task-filter">
+          <Icon name="search" />
+          <input type="search" aria-label="筛选研究任务" placeholder="筛选任务…" value={taskQuery} onChange={(event) => setTaskQuery(event.target.value)} />
+          {taskQuery && <button type="button" onClick={() => setTaskQuery('')} aria-label="清空任务筛选"><Icon name="close" /></button>}
+        </div>
         <div className="research-chat-list">
           {filteredTasks.map((item) => taskRename?.id === item.id
             ? <form className="research-project-form research-task-rename" key={item.id} onSubmit={(event) => void submitTaskRename(event)}>
@@ -719,46 +756,60 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
               <button type="submit" disabled={busy || !taskRename.title.trim()} aria-label="保存任务名称">✓</button>
               <button type="button" onClick={() => setTaskRename(null)} aria-label="取消重命名">×</button>
             </form>
-            : <div key={item.id} className={`research-chat-item${selectedId === item.id ? ' active' : ''}`}>
-              <button className="research-chat-main" onClick={() => { setSelectedId(item.id); setSource(item.source); setQuestion(''); setError(''); setSidebarOpen(false); }}>
-                <span>{taskName(index.get(item.conversationId || item.id) || item)}</span><small data-status={item.status}><i className="status-dot" aria-hidden="true" />{STATUS[item.status]}</small>
+            : <div key={item.id} className={`research-chat-item${selectedRoot === (item.conversationId || item.id) ? ' active' : ''}`}>
+              <button className="research-chat-main" aria-current={selectedRoot === (item.conversationId || item.id) ? 'page' : undefined} onClick={() => { setSelectedId(item.id); setSource(item.source); setQuestion(''); setError(''); setSidebarOpen(false); }}>
+                <span>{taskName(index.get(item.conversationId || item.id) || item)}</span><small data-status={item.status}><i className="status-dot" aria-hidden="true" />{STATUS[item.status]}<em>{formatShortDate(item.updatedAt)}</em></small>
               </button>
               <div className="research-chat-actions">
-                <button title="重命名任务" aria-label={`重命名任务 ${taskName(item)}`} onClick={() => setTaskRename({ id: item.id, title: taskName(index.get(item.conversationId || item.id) || item) })}>✎</button>
-                <button className="danger" title="删除任务" aria-label={`删除任务 ${taskName(item)}`} onClick={() => void deleteTask(item)}>×</button>
+                <button title="重命名任务" aria-label={`重命名任务 ${taskName(item)}`} onClick={() => setTaskRename({ id: item.id, title: taskName(index.get(item.conversationId || item.id) || item) })}><Icon name="edit" /></button>
+                <button className="danger" title="删除任务" aria-label={`删除任务 ${taskName(item)}`} onClick={() => void deleteTask(item)}><Icon name="close" /></button>
               </div>
             </div>)}
-          {!filteredTasks.length && <p className="research-side-empty">这里会显示此分组的研究任务。</p>}
+          {!filteredTasks.length && <p className="research-side-empty">{taskQuery ? '没有匹配筛选条件的研究任务。' : '这里会显示此分组的研究任务。'}</p>}
         </div>
-        <button className="research-settings-link" onClick={onSettings}>⚙ 设置</button>
+        <button className="research-settings-link" onClick={onSettings}>
+          <span className="research-settings-icon"><Icon name="settings" /></span>
+          <span className="research-settings-copy"><strong>模型与设置</strong><small>{activeModel ? `${activeModel.name} · ${activeModel.model}` : '尚未配置模型服务'}</small></span>
+        </button>
       </aside>
 
       <section className="research-chat-pane">
         <header className="research-chat-header">
-          <div>
-            <button type="button" className="research-sidebar-toggle" aria-controls="research-sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}>分组与任务</button>
-            {task ? <select aria-label="任务所属分组" value={task.projectId || ''} disabled={busy || task.status === 'running'} onChange={(event) => void moveConversation(event.target.value)}>
-              <option value="">未分类</option>
-              {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select> : <strong>{projectId ? projectName : '研究助手'}</strong>}
+          <div className="research-header-context">
+            <button type="button" className="research-sidebar-toggle" aria-controls="research-sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}><Icon name="panel" /><span>任务</span></button>
+            <div className="research-header-title">
+              <strong title={task ? taskName(task) : projectName}>{task ? taskName(task) : projectId ? projectName : '研究助手'}</strong>
+              <span>{task ? `${projectName} · ${task.model?.model || '未记录模型'}` : '检索、全文取证与可引用报告'}</span>
+            </div>
           </div>
           {task && <div className="research-header-actions">
-            <button type="button" className="research-output-btn" aria-expanded={outputsOpen} onClick={() => { setOutputsOpen((value) => !value); setReading(null); }}>产出{outputTurns.length ? ` (${outputTurns.length})` : ''}</button>
+            <select className="research-header-group" aria-label="任务所属分组" title="调整任务所属分组" value={task.projectId || ''} disabled={busy || task.status === 'running'} onChange={(event) => void moveConversation(event.target.value)}>
+              <option value="">未分类</option>
+              {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+            </select>
+            <button type="button" className="research-output-btn" aria-expanded={outputsOpen} onClick={() => { setOutputsOpen((value) => !value); setReading(null); }}><Icon name="book" /><span className="research-output-label">产出</span>{outputTurns.length > 0 && <b>{outputTurns.length}</b>}</button>
             <span className="research-status" data-status={task.status}><i aria-hidden="true" />{STATUS[task.status]}</span>
           </div>}
         </header>
         <div className="research-chat-scroll" ref={scrollRef}>
           {!task ? <div className="research-welcome">{selectedId ? <p role="status"><span className="spinner" /> 正在加载任务…</p> : <>
+            <div className="research-welcome-eyebrow"><span />证据驱动的学术调研</div>
             <h1>想研究什么问题？</h1>
-            <p className="research-welcome-sub">自动检索最新论文、解析 PDF 全文并生成带片段引用的中文研究报告</p>
-            {!settingsReady && <button className="research-config-hint" onClick={onSettings}>配置模型服务 →</button>}
+            <p className="research-welcome-sub">从最新文献到 PDF 全文片段，自动完成检索、取证、分析与引用核验</p>
+            <div className="research-capability-strip" aria-label="研究工作流">
+              <span><b>01</b> 检索规划</span><i /><span><b>02</b> 全文取证</span><i /><span><b>03</b> 引用报告</span>
+            </div>
+            {!settingsReady && <div className="research-config-card">
+              <div><strong>尚未连接模型服务</strong><span>配置兼容 Chat Completions 的模型后即可开始研究</span></div>
+              <button type="button" onClick={onSettings}>前往配置 →</button>
+            </div>}
             <div className="research-starter-grid">
               {[
                 { tag: '前沿速览', text: '梳理近期多模态大模型在视频理解方向的代表性进展与主要分歧' },
                 { tag: '方法对比', text: '对比强化学习后训练中 GRPO 及其改进方法的效果与适用场景' },
                 { tag: '专题综述', text: '总结检索增强生成在缓解模型幻觉方面的技术路线与评估基准' },
               ].map((item) => <button type="button" className="research-starter-card" key={item.tag} onClick={() => { setQuestion(item.text); setError(''); composerInputRef.current?.focus(); }}>
-                <span>{item.tag}</span><p>{item.text}</p>
+                <span>{item.tag}<Icon name="plus" /></span><p>{item.text}</p>
               </button>)}
             </div>
           </>}</div>
@@ -772,23 +823,30 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
               {renderTurnRefs(task)}
               <div className="research-assistant-message">
                 <div className="assistant-heading"><span className="assistant-glyph">P</span><span>PaperTok 研究助手</span><span className="research-source-tag">{task.source === 'local' ? '本地论文库' : 'arXiv'} · {task.model?.model}</span></div>
-                {task.status !== 'completed' && <div className="research-stages" aria-label={`当前阶段：${STAGES[activeStage].label}`}>
-                  {STAGES.map((stage, idx) => <div key={stage.key} className={`research-stage${idx < activeStage ? ' done' : idx === activeStage ? ' current' : ''}`}>
-                    <span className="research-stage-node">{idx < activeStage ? '✓' : idx + 1}</span>
-                    <span className="research-stage-label">{stage.label}{idx === activeStage && stageSub(stage.key) && <em>{stageSub(stage.key)}</em>}</span>
-                  </div>)}
-                </div>}
-                {task.events.length > 6 && task.status !== 'running'
-                  ? <Disclosure className="research-events-history" summary={<>过程记录 <span>{task.events.length} 条</span><small>最新：{task.events.at(-1)?.message}</small></>}>
+                {task.status === 'completed' && task.report
+                  ? <Disclosure className="research-events-history research-run-history" summary={<><strong>执行过程</strong><span className="research-run-metrics">{task.queries.length} 组检索 · {task.papers.length} 篇候选 · {task.evidence.length} 篇证据</span><small>完成于 {formatTime(task.updatedAt)}</small></>}>
                     {renderEventList(task.events, false)}
+                    {renderQueries(task)}
                   </Disclosure>
-                  : renderEventList(task.events, task.status === 'running')}
-                {!!task.queries.length && <details className="research-query-details"><summary>检索方案 · {task.queries.length} 条</summary><ul>{task.queries.map((query) => <li key={query}>{query}</li>)}</ul></details>}
+                  : <>
+                    <div className="research-stages" data-status={task.status} aria-label={`当前阶段：${STAGES[activeStage].label}，状态：${STATUS[task.status]}`}>
+                      {STAGES.map((stage, idx) => <div key={stage.key} className={`research-stage${idx < activeStage ? ' done' : idx === activeStage ? ' current' : ''}`}>
+                        <span className="research-stage-node">{idx < activeStage ? '✓' : idx + 1}</span>
+                        <span className="research-stage-label">{stage.label}{idx === activeStage && stageSub(stage.key) && <em>{stageSub(stage.key)}</em>}</span>
+                      </div>)}
+                    </div>
+                    {task.events.length > 6 && task.status !== 'running'
+                      ? <Disclosure className="research-events-history" summary={<>过程记录 <span>{task.events.length} 条</span><small>最新：{task.events.at(-1)?.message}</small></>}>
+                        {renderEventList(task.events, false)}
+                      </Disclosure>
+                      : renderEventList(task.events, task.status === 'running')}
+                    {renderQueries(task)}
+                  </>}
                 {task.error && <div className="research-error" role="alert">{task.error}</div>}
                 {canResume && <div className="research-actions"><button className="btn primary" disabled={busy} onClick={() => void control('resume')}>
                   {task.status === 'awaiting_selection' ? '自动语义选文并继续' : '从已保存进度继续'}
                 </button>{task.status === 'awaiting_selection' && <span>将交由模型自动筛选论文。</span>}</div>}
-                {task.report && <><p className="research-note">基于摘要、全文片段与多阶段分析生成。点击正文中的蓝色编号可定位对应证据片段。</p>{renderReport(task)}</>}
+                {task.report && renderReport(task)}
                 {!!task.papers.length && <Disclosure className="research-candidates research-sources" summary={<span className="research-candidates-title">检索到的候选论文 <span>{task.papers.length}</span></span>}>
                   <div className="research-candidates-list">{task.papers.map((paper) => <div className="research-paper" key={paper.arxiv_id}>
                     <a href={paper.abs_url} target="_blank" rel="noreferrer"><b>{paper.title}{paper.referenced && <span className="research-ref-badge">已引用</span>}</b><span>{paper.arxiv_id}　{paper.authors.join(', ')}　{paper.published?.slice(0, 10)}</span></a>
@@ -812,17 +870,18 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
           <textarea ref={composerInputRef} value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} placeholder={selectedId ? '继续追问…' : '描述你想研究的问题…'} rows={2} maxLength={1000} aria-label="研究问题" />
           <div className="research-composer-tools">
             <div>
-              <button type="button" className="research-tool-btn" onClick={() => void addFiles()} disabled={busy || attachments.length >= MAX_ATTACHMENTS}>引用文件</button>
-              <button type="button" className="research-tool-btn" onClick={openPicker} disabled={busy || referencedPapers.length >= MAX_REFERENCED}>引用论文</button>
+              <button type="button" className="research-tool-btn" onClick={() => void addFiles()} disabled={busy || attachments.length >= MAX_ATTACHMENTS}><Icon name="file" />引用文件</button>
+              <button type="button" className="research-tool-btn" onClick={openPicker} disabled={busy || referencedPapers.length >= MAX_REFERENCED}><Icon name="book" />引用论文</button>
               <span className="composer-separator" />
-              <label><span>模型</span><select value={models.activeId} disabled={busy || !models.profiles.length} onChange={(event) => void switchModel(event.target.value)} aria-label="切换模型" title={activeModel ? `${activeModel.name} · ${activeModel.model}` : '尚未配置模型'}>
+              <label className="research-select-pill"><span>模型</span><select value={models.activeId} disabled={busy || !models.profiles.length} onChange={(event) => void switchModel(event.target.value)} aria-label="切换模型" title={activeModel ? `${activeModel.name} · ${activeModel.model}` : '尚未配置模型'}>
                 {!models.profiles.length && <option value="">未配置</option>}
                 {models.profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name === profile.model ? profile.name : `${profile.name} · ${profile.model}`}</option>)}
               </select></label>
-              <label><span>来源</span><select value={source} onChange={(e) => setSource(e.target.value as 'local' | 'arxiv')}><option value="arxiv">arXiv（最新）</option><option value="local">本地库</option></select></label>
-              {!selectedId && <><span className="composer-separator" /><label><span>分组</span><select value={projectId} onChange={(e) => setProjectId(e.target.value)}><option value="">未分类</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label></>}
+              <label className="research-select-pill"><span>来源</span><select value={source} aria-label="检索来源" onChange={(e) => setSource(e.target.value as 'local' | 'arxiv')}><option value="arxiv">arXiv 最新</option><option value="local">本地论文库</option></select></label>
+              {!selectedId && <label className="research-select-pill"><span>分组</span><select value={projectId} aria-label="任务分组" onChange={(e) => setProjectId(e.target.value)}><option value="">未分类</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>}
             </div>
             <div className="research-composer-send">
+              {question.length > 0 && <span className="composer-count" aria-live="off">{question.length}/1000</span>}
               <span className="composer-hint" aria-hidden="true">Enter 发送</span>
               {canCancel ? <button type="button" className="cancel-btn" aria-label="取消研究" title="取消研究" disabled={busy} onClick={() => void control('cancel')}>▪</button>
                 : <button type="submit" className="send-btn" aria-label={selectedId ? '发送追问' : '开始研究'} title={settingsReady ? '发送（Enter）' : '先在设置中配置模型'} disabled={!canSubmit}>↑</button>}

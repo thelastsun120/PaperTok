@@ -2,6 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('papertok', {
+  platform: process.platform,
   invoke: (method, args) => ipcRenderer.invoke('core', method, args),
   pickDirectory: () => ipcRenderer.invoke('pick-directory'),
   setTitleBarTheme: (theme) => ipcRenderer.invoke('set-titlebar-theme', theme),

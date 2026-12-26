@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { call, errMsg, fmtDate, track, authorSearchQuery, keywordSearchQuery } from '../api';
 import { AbstractBlock, AuthorList, MathText, PaperMeta } from '../components/PaperDetail';
 import type { Favorite, FolderInfo, Paper, ToastFn } from '../types';
+import Icon from '../components/Icon';
 
 interface Props {
   toast: ToastFn;
@@ -56,6 +57,7 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
   const [editingNotes, setEditingNotes] = useState<Set<string>>(new Set());
   const [activeFolder, setActiveFolder] = useState<string>(ALL);
   const [folderName, setFolderName] = useState('');
+  const [libraryQuery, setLibraryQuery] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -79,11 +81,15 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
   }, [active, load]);
 
   const folderIds = new Set(folders.map((f) => f.id));
-  const visible = items.filter((f) => {
+  const folderItems = items.filter((f) => {
     const fid = f.folderId && folderIds.has(f.folderId) ? f.folderId : '';
     if (activeFolder === ALL) return true;
     return fid === activeFolder;
   });
+  const queryText = libraryQuery.trim().toLowerCase();
+  const visible = queryText
+    ? folderItems.filter((f) => `${f.paper.title} ${(f.paper.authors || []).join(' ')} ${(f.paper.keywords || []).join(' ')} ${notes[f.paper.arxiv_id] || ''}`.toLowerCase().includes(queryText))
+    : folderItems;
   const unfiledCount = items.filter((f) => !f.folderId || !folderIds.has(f.folderId)).length;
   const activeFolderObj = folders.find((f) => f.id === activeFolder) || null;
   const folderCount = (id: string) => items.filter((f) => f.folderId === id).length;
@@ -232,22 +238,30 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
   }
 
   return (
-    <main className="page">
-      <div className="lib-head">
-        <h2>
-          我的收藏 <span className="chip">{items.length} 篇</span>
-        </h2>
-        <span className="spacer" />
-        <button className="btn small" onClick={exportBib}>
-          导出 BibTeX
-        </button>
-        <button className="btn small" onClick={exportTxt}>
-          导出纯文本
-        </button>
-        <button className="btn small" onClick={exportCsv}>
-          导出 CSV
-        </button>
+    <main className="page library-page">
+      <div className="lib-head page-header">
+        <div>
+          <div className="page-eyebrow">本地文献库 · SQLite 持久化</div>
+          <h1>我的收藏 <span className="chip">{items.length} 篇</span></h1>
+          <p>按收藏夹整理文献、记录阅读笔记，并导出当前筛选结果。</p>
+        </div>
+        <div className="lib-export-group">
+          <button className="btn small" onClick={exportBib} disabled={!visible.length} title="导出当前显示的收藏为 BibTeX">BibTeX</button>
+          <button className="btn small" onClick={exportTxt} disabled={!visible.length} title="导出当前显示的收藏为纯文本">纯文本</button>
+          <button className="btn small" onClick={exportCsv} disabled={!visible.length} title="导出当前显示的收藏为 CSV">CSV</button>
+        </div>
       </div>
+
+      {items.length > 0 && (
+        <div className="library-filter-bar">
+          <div className="library-search">
+            <Icon name="search" />
+            <input type="search" value={libraryQuery} onChange={(e) => setLibraryQuery(e.target.value)} placeholder="在当前范围内按标题、作者、关键词或笔记筛选…" aria-label="筛选收藏" />
+            {libraryQuery && <button type="button" onClick={() => setLibraryQuery('')} aria-label="清空收藏筛选"><Icon name="close" /></button>}
+          </div>
+          <span className="library-count-tip">{queryText ? `匹配 ${visible.length} / ${folderItems.length} 篇` : `当前显示 ${visible.length} 篇`}</span>
+        </div>
+      )}
 
       <div className="folder-bar">
         <div className="folder-tabs">
@@ -318,10 +332,17 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
         </div>
       )}
 
-      {items.length > 0 && visible.length === 0 && (
+      {items.length > 0 && folderItems.length > 0 && visible.length === 0 && (
+        <div className="empty">
+          <strong>没有匹配的收藏</strong>
+          <p>当前范围内没有包含「{libraryQuery.trim()}」的标题、作者、关键词或笔记。</p>
+          <button className="btn small" type="button" onClick={() => setLibraryQuery('')}>清空筛选</button>
+        </div>
+      )}
+      {items.length > 0 && folderItems.length === 0 && (
         <div className="empty">
           <strong>{activeFolderObj ? `收藏夹「${activeFolderObj.name}」还没有论文` : '未分类里还没有论文'}</strong>
-          在论文卡片右下角选择收藏夹即可移入。
+          在论文卡片的收藏菜单或下方收藏夹下拉框中即可移入。
         </div>
       )}
 
@@ -389,10 +410,10 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
                 ))}
               </select>
               <button className="btn small" onClick={() => download(p)}>
-                ⇩ 下载 PDF
+                <Icon name="download" />下载 PDF
               </button>
               <a className="btn small" href={p.abs_url} target="_blank" rel="noreferrer">
-                ↗ 打开 arXiv
+                <Icon name="external" />打开 arXiv
               </a>
               <button className="btn small danger" onClick={() => remove(p.arxiv_id, p.title)}>
                 移除

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { call, errMsg, fmtDate, track, cacheBadgeText, authorSearchQuery, keywordSearchQuery } from '../api';
 import { AbstractBlock, AuthorList, MathText, PaperMeta, PwcResources, venueLabel } from '../components/PaperDetail';
 import FolderPicker from '../components/FolderPicker';
+import Icon from '../components/Icon';
 import type { CacheMeta, FeedFilter, FeedMode, FeedResult, Paper, ProfileSummary, Taxonomy, ToastFn } from '../types';
 
 interface Props {
@@ -511,6 +512,7 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
 
   return (
     <main className="page feed-page">
+      <div className="feed-toolbar">
       <div className="feed-head">
         {mode ? (
           <div className="mode-tabs">
@@ -533,6 +535,7 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
         )}
         {mode && label && <span className="feed-label">{label}</span>}
         {cacheMeta && cacheBadgeText(cacheMeta) && <span className="cache-badge">{cacheBadgeText(cacheMeta)}</span>}
+        {viewMode === 'detail' && items.length > 0 && <span className="feed-position" title="当前位置 / 已加载数量">{index + 1}<em>/ {items.length}</em></span>}
         <div className="view-toggle" role="tablist" aria-label="浏览模式">
           <button
             type="button"
@@ -542,7 +545,7 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
             onClick={() => changeView('detail')}
             title="单篇详细卡片，逐条翻看"
           >
-            详细
+            <Icon name="panel" />详细
           </button>
           <button
             type="button"
@@ -552,7 +555,7 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
             onClick={() => changeView('list')}
             title="平铺简略列表，滚动浏览"
           >
-            平铺
+            <Icon name="list" />平铺
           </button>
         </div>
       </div>
@@ -584,19 +587,20 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
           disabled={loading || loadingMore || updating}
           title="从本地库重新挑选/洗牌推荐（不联网）"
         >
-          {loadingMore && !atEnd ? '加载中…' : '⟳ 刷新'}
+          <Icon name="refresh" className={loadingMore && !atEnd ? 'spin' : ''} />{loadingMore && !atEnd ? '加载中…' : '刷新'}
         </button>
         <button
           className="btn small primary update-btn"
           onClick={doUpdate}
           disabled={updating || loading}
-          title={pwcPrimary ? '从 Papers with Code 拉取该实体下的论文（失败时回退 arXiv）' : '从 arXiv（及 Papers with Code 趋势）更新本地库'}
+          title={updating ? `正在从 ${pwcPrimary ? 'Papers with Code' : 'arXiv'} 拉取新论文，较慢时请稍候` : pwcPrimary ? '从 Papers with Code 拉取该实体下的论文（失败时回退 arXiv）' : '从 arXiv（及 Papers with Code 趋势）更新本地库'}
         >
-          {updating ? `更新中… ${updateSecs}s（${pwcPrimary ? 'Papers with Code' : 'arXiv'} 较慢，请稍候）` : '↻ 更新'}
+          <Icon name="refresh" className={updating ? 'spin' : ''} />{updating ? `更新中 ${updateSecs}s` : '更新论文'}
         </button>
         {(updatedAt || needsUpdate) && (
-          <span className="feed-opts-tip">{updatedAt ? `本地库更新于 ${fmtUpdated(updatedAt)}` : '本地库暂无此来源内容'}</span>
+          <span className="feed-opts-tip"><Icon name="clock" />{updatedAt ? `更新于 ${fmtUpdated(updatedAt)}` : '本地库暂无此来源内容'}</span>
         )}
+      </div>
       </div>
       {updateErr && (
         <div className="update-err" role="alert">
@@ -831,13 +835,13 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
 
               <div className="card-actions">
                 <button className={`btn small ${isSaved ? 'saved' : ''}`} onClick={save}>
-                  {isSaved ? '★ 已收藏' : '☆ 收藏 (S)'}
+                  <Icon name="star" />{isSaved ? '已收藏' : '收藏'}<kbd>S</kbd>
                 </button>
                 <button className="btn small" onClick={download}>
-                  ⇩ 下载 PDF (D)
+                  <Icon name="download" />下载 PDF<kbd>D</kbd>
                 </button>
                 <button className="btn small" onClick={openAbs}>
-                  ↗ 打开 arXiv (O)
+                  <Icon name="external" />打开 arXiv<kbd>O</kbd>
                 </button>
                 <button className="btn small dislike-btn" onClick={dislike} title="减少此类推荐，并在当前列表移除">
                   不感兴趣
@@ -847,12 +851,16 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
           </div>
 
           <div className="deck-nav">
-            <button className="btn" disabled={index === 0} onClick={prev}>
-              ↑ 上一条
-            </button>
-            <button className="btn next-btn" onClick={next} disabled={atEnd && (loadingMore || streamBlocked)}>
-              {atEnd && loadingMore ? '加载中…' : '下一条 ↓'}
-            </button>
+            <div className="deck-nav-buttons">
+              <button className="btn small" disabled={index === 0} onClick={prev} aria-label="上一篇论文">
+                <Icon name="arrowUp" />上一条
+              </button>
+              <button className="btn small next-btn" onClick={next} disabled={atEnd && (loadingMore || streamBlocked)} aria-label="下一篇论文">
+                {atEnd && loadingMore ? '加载中…' : '下一条'}<Icon name="arrowDown" />
+              </button>
+            </div>
+            <div className="deck-progress" aria-hidden="true"><i style={{ width: `${Math.max(4, ((index + 1) / Math.max(items.length, 1)) * 100)}%` }} /></div>
+            <span className="deck-shortcut">J / K 或 ↑ / ↓ 切换 · 空格下一篇</span>
           </div>
         </>
       )}

@@ -95,7 +95,7 @@ core 出口：export.arxiv.org API（串行 3s + 双车道） / data/papertok.sq
 | `history` | 最近 300 条已浏览记录 `{ id, title, cats, ts }`（`recordSeen` 写入；用于信息流去重与推荐偏好） |
 | `downloads` | `{ [arxiv_id]: { id, title, pdfUrl, status, bytes, path, error, updatedAt } }`，status ∈ queued/downloading/done/failed |
 | `settings` | `{ downloadDir, cacheMaxEntries, cacheEnabled, pwcEnabled, pwcEnrichOnOpen, pwcMinIntervalMs, pwcCacheDays, catalogCacheHours }`（均可选手动配置：默认 40 条池条目 / 缓存开启 / PwC 开启 / 打开详情增强 / 1200ms / 7 天 / 12 小时） |
-| `recommend` | `{ events[≤500], disliked{}, muted{}, papers{≤1500 特征}, exposures{total,cats,papers} }`（推荐系统的行为日志、反馈、特征库与曝光计数） |
+| `recommend` | `{ events[≤500], disliked{}, muted{}, papers{≤1500 特征}, exposures{total,cats,papers,lastShown{≤3000}} }`（推荐系统的行为日志、反馈、特征库、曝光计数与最近展示时间） |
 
 ### 3.2 SQLite 论文缓存
 
@@ -257,14 +257,14 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 - 长期画像 τ=14 天；短期意图 τ=2 小时并额外 ×1.5；读取时按时间戳即时衰减。
 - `history`（已读，用于发现页去重）与 `view` 信号解耦：前端在卡片离开/重载时上报 `view` 停留信号，但只有停留 ≥3s 或显式操作（收藏/下载/打开/展开/不感兴趣）才调用 `recordSeen` 写 `history`。这样快速切换数量/时间范围不会把刚加载的卡片误判为已读导致列表变化。
 - 兼容迁移：没有 `save` 事件的历史收藏按其 `savedAt` 补算一次 save 权重。
-- `dislike` 额外：论文进 `disliked` 永久过滤；其最高权概念进 `muted` 屏蔽 30 天（含该概念的论文 Rel ×0.3）。
+- `dislike` 额外：论文进 `disliked` 永久过滤；其最高权概念进 `muted` 屏蔽 30 天（含该概念的论文 Rel ×0.3）。所有正负反馈事件都按 `eventDecay` 衰减，`dislike` 近期的画像压降更强、久远的会自然减弱。
 
 ### 7.2 研究关系图
 
 - 受控概念词表 29 个（同义归并：LLM/大语言模型、RAG/retrieval-augmented、Retrieval、Evaluation、Benchmark、Diffusion、Multimodal、Transformer、RL、Alignment、Reasoning、CV、VLM、Federated、GNN、Code、Robotics、AI Safety、Hallucination、Fine-tuning、Prompting、Embedding、Medical、Speech、Efficiency、3D、Time Series、Quantum）；12 领域种子 `AREA_SEEDS`。
 - 论文→特征 `paperFeatures`：`c`=概念权重（标题命中×2、摘要×1、标签×1.5，归一化取 Top8）、`cats`、`primary`、`au`（前 2 作者）、`pub`，以及归一化词项向量 `terms`。
 - 特征库 `store.recommend.papers` ≤1500 篇；`ingestedIds` 保证同一篇只计入一次共现图。
-- 共现图：`df[label]`、`pairs[a|b]`、`total`；PMI = `max(0, ln(n_ab·N/(n_a·n_b)))`；二跳扩散 `cSpread[c]=Σ_{c'} PMI(c,c')·share(c')` 归一化，最终 Graph 原始分 = `Σ w·(share(c) + 0.3·cSpread(c))`，在候选集内 min-max 归一化。
+- 共现图：`df[label]`、`pairs[a|b]`、`total`；PMI = `max(0, ln(n_ab·N/(n_a·n_b))) × min(1, n_ab/2)`（低频共现收缩：只共现 1 次的噪声对权重减半）；二跳扩散 `cSpread[c]=Σ_{c'} PMI(c,c')·share(c')` 归一化，最终 Graph 原始分 = `Σ w·(share(c) + 0.3·cSpread(c))`，在候选集内 min-max 归一化。
 
 ### 7.3 七维打分与重排
 
@@ -279,7 +279,8 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 | Explore 探索 | 0.10 | `0.5/√(1+分类曝光) + 0.5/√(1+论文曝光)`（UCB 思路） |
 
 - 总分为 7 维加权和；`WEIGHTS` 常量集中定义。
-- **MMR**：λ=0.85，贪心选择 `0.85·score − 0.15·maxSim(已选)`，相似度采用词项余弦，增量维护候选与已选集合的最大相似度。
+- **曝光疲劳**：最终 `score` 乘以曝光衰减因子 `1 − 0.45·exp(−ageHours/18)`（刚展示过最低约 0.55 倍，18 小时时间常数恢复）；`exposures.lastShown` 记录每篇最近展示时间（上限 3000 条，超限淘汰最早），避免跨会话重复占屏，点击/收藏后论文仍由 `seen` 永久排除。
+- **MMR**：λ=0.85，贪心选择 `0.85·score − 0.15·maxSim(已选)`；相似度采用混合相似度 `0.6·词项余弦 + 0.4·概念重合`（`featureSimilarity` 可测），能识别「同一概念不同措辞」的相似论文，增量维护候选与已选集合的最大相似度。
 - **配额**：单主分类 ≤ `ceil(limit·0.4)`；同一第一作者 ≤2 篇。
 - **探索位**：`ε=0.3`（稀疏）或 `0.1`（丰富/暖画像）；从剩余候选中选“高新鲜/热度、低相关（< 相关度中位数）”替换尾部槽位，且不突破分类与作者配额。
 - **过滤**：已读（history）、已收藏、已下载、`disliked`、`seen`（通过 `rankForYou` 内统一排除）。
@@ -289,7 +290,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 ### 7.4 冷启动与实时更新
 
 - **阶段**：无正信号 `cold`；<5 个 `sparse`；≥5 个 `rich`。`exploreRatio`：`rich→0.1`，其余 `0.3`。
-- **冷启动内容**：跨领域热门——按主分类分组轮流交错取卡（天然覆盖多领域），理由为 `冷启动 · 跨领域热门`；发现页顶部展示 12 领域引导 chip，点选后写入 `area_pick` 并重载。
+- **冷启动内容**：跨领域热门——按主分类分组轮流交错取卡（天然覆盖多领域），组内按 `0.6·Hot + 0.4·Fresh` 并乘以曝光疲劳因子排序；理由为 `冷启动 · 跨领域热门`；发现页顶部展示 12 领域引导 chip，点选后写入 `area_pick` 并重载。
 - **实时更新**：事件即时写盘并增量影响画像；当前批次卡片不突变（仅 `dislike` 当场移除该卡）；下一批（换一批/重载）自动用新画像重排；候选池全看遍时才等一次强制刷新。
 
 ### 7.5 效果评估指标（设计目标）
@@ -435,7 +436,8 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 - 真实接口（见 §9.5 表）：池化切片/本地过滤/已读排除/后台预取/推荐理由/缓存命中/磁盘复用 全部验证。
 - 历史功能：PDF 流式进度（50%→56% 单调）、文件 `%PDF-` 校验与大小、收藏/笔记、下载目录自定义与持久化（默认、中文嵌套路径、非法目录拒绝、重置）。
 - 无头 Chrome 截图验证过基本卡片界面（`preview.png`，引入推荐/缓存改动之前的版本）。
-- 研究助手（2026-12）：`node --test tests/*.test.mjs` 共 36 项全部通过，覆盖多模型配置与密钥隔离、附件与引用论文、分组/任务管理、PDF 按页提取/分块/BM25 片段检索、全文片段引用校验与失败降级、结构化阅读笔记与多阶段分析及断点续跑；`tsc --noEmit`、`vite build` 通过；Electron 临时数据端到端验证了工作台交互、产出面板、片段引用跳转、笔记与分析渲染及滚动行为。
+- 推荐机制优化（2026-12-26）：新增混合相似度、`dislike` 衰减、曝光疲劳与 `lastShown` 记录；`node --test tests/recommendation.test.mjs` 12 项通过（新增 3 项：混合相似度识别同概念不同措辞、久远 dislike 衰减、曝光疲劳降权与时间记录），全量 39 项通过。
+- 研究助手（2026-12）：`node --test tests/*.test.mjs` 共 39 项全部通过，覆盖多模型配置与密钥隔离、附件与引用论文、分组/任务管理、PDF 按页提取/分块/BM25 片段检索、全文片段引用校验与失败降级、结构化阅读笔记与多阶段分析及断点续跑；`tsc --noEmit`、`vite build` 通过；Electron 临时数据端到端验证了工作台交互、产出面板、片段引用跳转、笔记与分析渲染及滚动行为。
 
 **尚未验证 / 待补**
 

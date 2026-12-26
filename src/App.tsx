@@ -9,9 +9,20 @@ import DownloadsPage from './pages/DownloadsPage';
 import ResearchPage from './pages/ResearchPage';
 import SettingsPage from './pages/SettingsPage';
 import DownloadTray from './components/DownloadTray';
+import Icon, { type IconName } from './components/Icon';
 
 type Tab = 'feed' | 'explore' | 'search' | 'library' | 'downloads' | 'research' | 'settings';
 type Theme = 'light' | 'dark';
+
+const NAV_ITEMS: { id: Tab; label: string; icon: IconName; separate?: boolean }[] = [
+  { id: 'feed', label: '发现', icon: 'home' },
+  { id: 'explore', label: '探索', icon: 'compass' },
+  { id: 'search', label: '检索', icon: 'search' },
+  { id: 'library', label: '收藏', icon: 'star' },
+  { id: 'downloads', label: '下载', icon: 'download' },
+  { id: 'research', label: '研究助手', icon: 'sparkles' },
+  { id: 'settings', label: '设置', icon: 'settings', separate: true },
+];
 
 function initialTab(): Tab {
   const h = (window.location.hash || '').replace('#', '');
@@ -122,38 +133,42 @@ export default function App() {
   );
 
   return (
-    <div className="app">
+    <div className={`app app-tab-${tab}`}>
       <header className="topbar">
-        <div className="brand">
+        <button type="button" className="brand brand-btn" onClick={() => setTab('feed')} title="返回发现页" aria-label="PaperTok 返回发现页">
           <span className="dot" />
-          PaperTok
-          <small>arXiv 论文速览</small>
-        </div>
-        <nav className="nav">
-          <button className={tab === 'feed' ? 'active' : ''} onClick={() => setTab('feed')}>发现</button>
-          <button className={tab === 'explore' ? 'active' : ''} onClick={() => setTab('explore')}>探索</button>
-          <button className={tab === 'search' ? 'active' : ''} onClick={() => setTab('search')}>检索</button>
-          <button className={tab === 'library' ? 'active' : ''} onClick={() => setTab('library')}>
-            收藏{favorites > 0 ? ` (${favorites})` : ''}
-          </button>
-          <button className={tab === 'downloads' ? 'active' : ''} onClick={() => setTab('downloads')}>
-            下载{activeDl > 0 ? ` (${activeDl})` : ''}
-          </button>
-          <button className={tab === 'research' ? 'active' : ''} onClick={() => setTab('research')}>研究助手</button>
-          <button className={`settings-nav${tab === 'settings' ? ' active' : ''}`} onClick={() => setTab('settings')} aria-label="设置">设置</button>
+          <span className="brand-word">PaperTok</span>
+          <small>本地论文工作台</small>
+        </button>
+        <nav className="nav" aria-label="主导航">
+          {NAV_ITEMS.map((item) => {
+            const count = item.id === 'library' ? favorites : item.id === 'downloads' ? activeDl : 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`${item.id === 'settings' ? 'settings-nav ' : ''}${tab === item.id ? 'active' : ''}`}
+                aria-current={tab === item.id ? 'page' : undefined}
+                aria-label={count > 0 ? `${item.label}（${count}）` : item.label}
+                onClick={() => setTab(item.id)}
+              >
+                <Icon name={item.icon} />
+                <span>{item.label}</span>
+                {count > 0 && <b className={`nav-badge${item.id === 'downloads' ? ' active-badge' : ''}`}>{count > 99 ? '99+' : count}</b>}
+              </button>
+            );
+          })}
         </nav>
         <button
+          type="button"
           className="theme-btn"
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-          title="切换浅色 / 深色主题"
-          aria-label="切换浅色 / 深色主题"
+          title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
         >
-          ◐ {theme === 'dark' ? '浅色' : '深色'}
+          <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+          <span className="theme-btn-label">{theme === 'dark' ? '浅色' : '深色'}</span>
         </button>
-        <div className="top-stats">
-          <span>收藏 <b>{favorites}</b></span>
-          <span>下载中 <b>{activeDl}</b></span>
-        </div>
       </header>
 
       {/* 四个页签常驻（隐藏而非卸载）：切换界面不会中断在途的加载/检索，切回来结果、搜索词与浏览位置都在 */}
@@ -210,7 +225,7 @@ export default function App() {
         <SettingsPage active={tab === 'settings'} theme={theme} onThemeChange={setTheme} />
       </div>
 
-      <DownloadTray onOpen={() => setTab('downloads')} />
+      <DownloadTray hidden={tab === 'downloads'} onOpen={() => setTab('downloads')} />
 
       <div className={`toast ${toast ? `show ${toast.kind === 'ok' ? '' : toast.kind}` : ''}`}>
         {toast && <span key={toast.id} className="toast-msg" role={toast.kind === 'err' ? 'alert' : 'status'} aria-live={toast.kind === 'err' ? 'assertive' : 'polite'}>{toast.msg}</span>}

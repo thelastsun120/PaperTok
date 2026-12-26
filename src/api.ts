@@ -2,6 +2,7 @@
 import type { CacheMeta, ResearchAttachment, ResearchLibraryPaper, ResearchModel, ResearchModelList, ResearchTask, ResearchTaskSummary, ResearchProject, ResearchSettings } from './types';
 
 interface Bridge {
+  platform?: string;
   invoke: <T>(m: string, a: unknown[]) => Promise<T>;
   pickDirectory?: () => Promise<string | null>;
   setTitleBarTheme?: (theme: 'light' | 'dark') => Promise<unknown>;
@@ -18,6 +19,7 @@ interface Bridge {
 // Electron 环境标记（隐藏系统标题栏后用于拖拽区/窗口按钮避让样式）
 if ((window as unknown as { papertok?: Bridge }).papertok?.invoke) {
   document.documentElement.dataset.electron = '1';
+  document.documentElement.dataset.platform = (window as unknown as { papertok?: Bridge }).papertok?.platform || '';
 }
 
 // 同步窗口按钮覆盖层配色（非 Electron 预览环境为空操作）

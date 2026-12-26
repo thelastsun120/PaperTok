@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { call, errMsg } from '../api';
+import Icon, { type IconName } from '../components/Icon';
 import type { CatalogConference, CatalogData, FeedFilter, Taxonomy, ToastFn } from '../types';
 
 interface Props {
@@ -38,11 +39,13 @@ function fmtConfDates(c: CatalogConference): string {
 
 function SectionTitle({
   title,
+  subtitle,
   count,
   open,
   onToggle,
 }: {
   title: string;
+  subtitle?: string;
   count?: number;
   open: boolean;
   onToggle: () => void;
@@ -58,9 +61,10 @@ function SectionTitle({
           onClick={onToggle}
         >
           <span className="section-caret" aria-hidden="true" />
-          <span>{title}</span>
-          {!!count && <span className="section-count">{count}</span>}
+          <span className="section-title-text">{title}{subtitle && <small>{subtitle}</small>}</span>
+          {count !== undefined && <span className="section-count">{count}</span>}
         </button>
+        <span className="section-open-hint">{open ? '点击收起' : '点击展开'}</span>
       </h3>
     </div>
   );
@@ -72,22 +76,26 @@ function LibrarySection({
   items,
   kind,
   recentDays,
+  subtitle,
+  defaultOpen = false,
   onPick,
   onSync,
   syncing,
 }: {
   title: string;
+  subtitle?: string;
   placeholder: string;
   items: LibItem[];
   kind: 'method' | 'task';
   recentDays?: number;
+  defaultOpen?: boolean;
   onPick: (f: FeedFilter) => void;
   onSync: () => void;
   syncing: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(20);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const sorted = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = (items || []).filter((m) => {
@@ -101,7 +109,7 @@ function LibrarySection({
   const shown = sorted.slice(0, limit);
   return (
     <section className={`explore-section${open ? '' : ' is-collapsed'}`}>
-      <SectionTitle title={title} count={items.length} open={open} onToggle={() => setOpen((v) => !v)} />
+      <SectionTitle title={title} subtitle={subtitle} count={items.length} open={open} onToggle={() => setOpen((v) => !v)} />
       {open &&
         (items.length === 0 ? (
           <div className="lib-empty">
@@ -120,8 +128,11 @@ function LibrarySection({
                   setLimit(20);
                 }}
                 placeholder={placeholder}
+                aria-label={placeholder}
               />
+              {query && <button type="button" className="lib-search-clear" onClick={() => { setQuery(''); setLimit(20); }} aria-label="清空搜索"><Icon name="close" /></button>}
             </div>
+            {shown.length === 0 && <div className="lib-filter-empty">没有匹配「{query}」的条目。<button type="button" onClick={() => setQuery('')}>清空筛选</button></div>}
             <div className="lib-grid">
               {shown.map((m) => (
                 <button key={m.slug} type="button" className="lib-card" onClick={() => onPick({ kind, id: m.slug, name: m.name })}>
@@ -157,7 +168,7 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
   const [areaQuery, setAreaQuery] = useState('');
   const [authorName, setAuthorName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({ trending: true });
   const isOpen = (key: string) => !!openSections[key];
   const toggleSection = (key: string) => setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
@@ -266,20 +277,46 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
   const taskAreas = catalog?.taskAreas || [];
   const conferences = catalog?.conferences || [];
 
+  function jumpToSection(key: string, id: string) {
+    setOpenSections((prev) => ({ ...prev, [key]: true }));
+    window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+  }
+
+  const overviewCards: { key: string; id: string; label: string; en: string; value: number; icon: IconName }[] = [
+    { key: 'trending', id: 'explore-trending', label: '热门研究方向', en: 'Trending', value: topDomains.length + trendingDomains.length, icon: 'compass' },
+    { key: 'taskAreas', id: 'explore-domains', label: '领域与细分任务', en: 'Domains', value: taskAreas.length, icon: 'layers' },
+    { key: 'conferences', id: 'explore-conferences', label: '学术会议目录', en: 'Conferences', value: conferences.length, icon: 'book' },
+    { key: 'areas', id: 'explore-areas', label: '我的兴趣订阅', en: 'Subscriptions', value: taxonomy.areas.length, icon: 'star' },
+  ];
+
   return (
-    <main className="page">
+    <main className="page explore-page">
       <div className="explore-hero">
-        <h2>探索</h2>
+        <div>
+          <div className="page-eyebrow">论文地图 · Papers with Code 目录</div>
+          <h1>探索研究方向</h1>
+          <p>按趋势、方法、任务、领域或学者进入专属信息流；点击任意卡片即可开始浏览。</p>
+        </div>
         <div className="explore-sync">
-          {catalog?.syncedAt ? <span>目录同步于 {fmtSync(catalog.syncedAt)}</span> : null}
+          {catalog?.syncedAt ? <span><i className="sync-dot" />目录同步于 {fmtSync(catalog.syncedAt)}</span> : null}
           <button className="btn small" onClick={doSync} disabled={syncing}>
-            {syncing ? '同步中…' : '↻ 同步目录'}
+            <Icon name="refresh" className={syncing ? 'spin' : ''} />{syncing ? '同步中…' : '同步目录'}
           </button>
         </div>
       </div>
 
-      <section className={`explore-section${isOpen('trending') ? '' : ' is-collapsed'}`}>
-        <SectionTitle title="Trending Research" open={isOpen('trending')} onToggle={() => toggleSection('trending')} />
+      <div className="explore-overview" aria-label="目录概览">
+        {overviewCards.map((card) => (
+          <button key={card.key} type="button" className="explore-overview-card" onClick={() => jumpToSection(card.key, card.id)}>
+            <span className="explore-overview-icon"><Icon name={card.icon} /></span>
+            <span className="explore-overview-copy"><strong>{card.value.toLocaleString()}</strong><span>{card.label}</span></span>
+            <small>{card.en}</small>
+          </button>
+        ))}
+      </div>
+
+      <section id="explore-trending" className={`explore-section${isOpen('trending') ? '' : ' is-collapsed'}`}>
+        <SectionTitle title="热门研究方向" subtitle="Trending Research" open={isOpen('trending')} onToggle={() => toggleSection('trending')} />
         {isOpen('trending') &&
           (topDomains.length === 0 && trendingDomains.length === 0 ? (
             <div className="lib-empty">
@@ -290,7 +327,7 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
           ) : (
             <div className="domain-columns">
               <div className="domain-group">
-                <h4>Top Domain</h4>
+                <h4>高热度方向 <small>Top Domains</small></h4>
                 <div className="domain-list">
                   {topDomains.map((d, i) => (
                     <button
@@ -308,7 +345,7 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
                 </div>
               </div>
               <div className="domain-group">
-                <h4>Trending Domain</h4>
+                <h4>近期上升方向 <small>Rising</small></h4>
                 <div className="domain-list">
                   {trendingDomains.map((d, i) => (
                     <button
@@ -333,20 +370,25 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
           ))}
       </section>
 
-      <LibrarySection
-        title="Method Library"
-        placeholder="Search methods…"
-        items={methods}
-        kind="method"
-        recentDays={catalog?.recentDays}
-        onPick={onPick}
-        onSync={doSync}
-        syncing={syncing}
-      />
+      <div id="explore-methods">
+        <LibrarySection
+          title="方法库"
+          subtitle="Method Library"
+          placeholder="搜索方法名称或描述，如 Transformer、GRPO…"
+          items={methods}
+          kind="method"
+          defaultOpen
+          recentDays={catalog?.recentDays}
+          onPick={onPick}
+          onSync={doSync}
+          syncing={syncing}
+        />
+      </div>
 
       <LibrarySection
-        title="Task Library"
-        placeholder="Search tasks…"
+        title="任务库"
+        subtitle="Task Library"
+        placeholder="搜索任务名称或描述，如 Question Answering…"
         items={tasks}
         kind="task"
         recentDays={catalog?.recentDays}
@@ -355,9 +397,10 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
         syncing={syncing}
       />
 
-      <section className={`explore-section${isOpen('taskAreas') ? '' : ' is-collapsed'}`}>
+      <section id="explore-domains" className={`explore-section${isOpen('taskAreas') ? '' : ' is-collapsed'}`}>
         <SectionTitle
-          title="All Domains"
+          title="全部领域"
+          subtitle="All Domains"
           count={taskAreas.length}
           open={isOpen('taskAreas')}
           onToggle={() => toggleSection('taskAreas')}
@@ -403,9 +446,10 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
           ))}
       </section>
 
-      <section className={`explore-section${isOpen('conferences') ? '' : ' is-collapsed'}`}>
+      <section id="explore-conferences" className={`explore-section${isOpen('conferences') ? '' : ' is-collapsed'}`}>
         <SectionTitle
-          title="会议"
+          title="学术会议"
+          subtitle="Conferences"
           count={conferences.length}
           open={isOpen('conferences')}
           onToggle={() => toggleSection('conferences')}
@@ -441,8 +485,8 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
           ))}
       </section>
 
-      <section className={`explore-section${isOpen('areas') ? '' : ' is-collapsed'}`}>
-        <SectionTitle title="研究领域" open={isOpen('areas')} onToggle={() => toggleSection('areas')} />
+      <section id="explore-areas" className={`explore-section${isOpen('areas') ? '' : ' is-collapsed'}`}>
+        <SectionTitle title="研究领域订阅" subtitle="Research Areas" count={taxonomy.areas.length} open={isOpen('areas')} onToggle={() => toggleSection('areas')} />
         {isOpen('areas') && (
           <>
             <div className="chip-grid">
@@ -484,7 +528,7 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
       </section>
 
       <section className={`explore-section${isOpen('authors') ? '' : ' is-collapsed'}`}>
-        <SectionTitle title="研究者" open={isOpen('authors')} onToggle={() => toggleSection('authors')} />
+        <SectionTitle title="研究者订阅" subtitle="Authors" count={taxonomy.authors.length} open={isOpen('authors')} onToggle={() => toggleSection('authors')} />
         {isOpen('authors') && (
           <>
             <div className="chip-grid">

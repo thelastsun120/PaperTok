@@ -6,6 +6,9 @@ const DAY = 86400000;
 const HOUR = 3600000;
 const TAU_LONG = 14 * DAY; // 长期兴趣衰减时间常数 14 天
 const TAU_SHORT = 2 * HOUR; // 短期会话意图 2 小时
+const FATIGUE_TAU = 18 * HOUR; // 曝光疲劳恢复时间常数 18 小时
+const FATIGUE_STRENGTH = 0.45; // 刚曝光过最高降权 45%（最低保留 55% 分数）
+const LAST_SHOWN_LIMIT = 3000; // 曝光时间表上限，避免无限增长
 
 // 事件 → 强度（与设计文档一致；view 由停留时长另行计算）
 const EVENT_WEIGHTS = {
@@ -103,6 +106,7 @@ function ensureRec() {
   if (!r.exposures || typeof r.exposures !== 'object') r.exposures = { total: 0, cats: {}, papers: {} };
   r.exposures.cats = r.exposures.cats || {};
   r.exposures.papers = r.exposures.papers || {};
+  r.exposures.lastShown = r.exposures.lastShown && typeof r.exposures.lastShown === 'object' ? r.exposures.lastShown : {};
   r.exposures.total = r.exposures.total || 0;
   return r;
 }
@@ -167,7 +171,10 @@ function pmi(a, b) {
   const nb = graph.df.get(b) || 0;
   const nab = graph.pairs.get(pairKey(a, b)) || 0;
   if (!na || !nb || !nab) return 0;
-  return Math.max(0, Math.log((nab * graph.total) / (na * nb)));
+  const raw = Math.log((nab * graph.total) / (na * nb));
+  if (raw <= 0) return 0;
+  // 低频共现收缩：只共现 1 次的噪声对权重减半，2 次及以上全额，避免稀有概念对放大 Graph 维
+  return raw * Math.min(1, nab / 2);
 }
 
 // 把候选论文特征写入特征库（带容量上限，同时更新共现图），返回本次是否为新入库
@@ -312,7 +319,8 @@ export function buildProfile() {
       for (const c of seed.cats) add(catMap, c, w * 0.8);
       for (const c of seed.concepts) add(cMap, c, w * 0.8);
     } else if (e.type === 'dislike') {
-      applyFeature({ c: e.c || [], cats: e.cats || [], primary: e.primary || '', au: e.au || [] }, base);
+      // 负反馈与正反馈使用同一时间衰减权重，避免很久以前的不感兴趣永久压低兴趣画像
+      applyFeature({ c: e.c || [], cats: e.cats || [], primary: e.primary || '', au: e.au || [] }, w);
     } else {
       applyFeature({ c: e.c || [], cats: e.cats || [], primary: e.primary || '', au: e.au || [] }, w);
       if (e.type === 'note' && e.note) {
@@ -452,6 +460,26 @@ function pairSim(pairsA, mapB) {
   return s;
 }
 
+// MMR 使用的混合相似度：词项余弦（0.6）+ 概念重合（0.4）
+// 解决「同一概念、不同措辞」的论文在纯词项余弦下显得不相似、导致多样性不足的问题
+function mixedSimilarity(termsA, termsBMap, conceptsA, conceptsBMap) {
+  return clamp01(0.6 * cosine(termsA, termsBMap) + 0.4 * pairSim(conceptsA || [], conceptsBMap || new Map()));
+}
+
+// 供测试与外部诊断：计算两篇论文特征（paperFeatures 产物）的混合相似度
+export function featureSimilarity(a = {}, b = {}) {
+  return mixedSimilarity(a.terms || [], new Map(b.terms || []), a.c || [], new Map(b.c || []));
+}
+
+// 曝光疲劳：最近刚展示过的论文按时间指数恢复降权，减少跨会话/换一批时的重复推荐
+function exposureFactor(rec, paperId, now) {
+  const last = rec.exposures.lastShown?.[paperId];
+  if (!last) return 1;
+  const age = Math.max(0, now - Number(last));
+  if (!Number.isFinite(age)) return 1;
+  return 1 - FATIGUE_STRENGTH * Math.exp(-age / FATIGUE_TAU);
+}
+
 function computeFresh(p, now) {
   const ts = Date.parse(p.published || '');
   if (Number.isNaN(ts)) return 0.5;
@@ -519,12 +547,19 @@ export function rankForYou(candidates, limit, profile) {
       const cat = it.feat.primary || '-';
       rec.exposures.papers[pid] = (rec.exposures.papers[pid] || 0) + 1;
       rec.exposures.cats[cat] = (rec.exposures.cats[cat] || 0) + 1;
+      rec.exposures.lastShown[pid] = now;
+    }
+    // 曝光时间表有界：超过上限时淘汰最早记录，避免长期使用后存储膨胀
+    const shownIds = Object.keys(rec.exposures.lastShown);
+    if (shownIds.length > LAST_SHOWN_LIMIT) {
+      shownIds.sort((a, b) => (rec.exposures.lastShown[a] || 0) - (rec.exposures.lastShown[b] || 0));
+      for (const id of shownIds.slice(0, shownIds.length - Math.floor(LAST_SHOWN_LIMIT * 0.8))) delete rec.exposures.lastShown[id];
     }
     saveFn();
     return { items: picked.map((x) => x.item), profile: profileSummary(profile) };
   };
 
-  // ---- 冷启动：跨领域热门（按主分类轮流交错） ----
+  // ---- 冷启动：跨领域热门（按主分类轮流交错；组内按热度+新鲜度并叠加曝光疲劳） ----
   if (profile.stage === 'cold') {
     const groups = new Map();
     for (const p of pool) {
@@ -532,7 +567,8 @@ export function rankForYou(candidates, limit, profile) {
       if (!groups.has(c)) groups.set(c, []);
       groups.get(c).push({ p, feat: feats.get(p.arxiv_id) });
     }
-    for (const arr of groups.values()) arr.sort((a, b) => computeHot(b.p) - computeHot(a.p) || computeFresh(b.p, now) - computeFresh(a.p, now));
+    const coldScore = (p) => (computeHot(p) * 0.6 + computeFresh(p, now) * 0.4) * exposureFactor(rec, p.arxiv_id, now);
+    for (const arr of groups.values()) arr.sort((a, b) => coldScore(b.p) - coldScore(a.p));
     const order = [...groups.values()];
     const picked = [];
     let active = true;
@@ -580,7 +616,7 @@ export function rankForYou(candidates, limit, profile) {
     const explore = clamp01(0.5 / Math.sqrt(1 + expCat) + 0.5 / Math.sqrt(1 + expPaper));
 
     raw.push({
-      p, feat, termMap: new Map(feat.terms), maxSimilarity: 0, dims: {
+      p, feat, termMap: new Map(feat.terms), conceptMap: new Map(feat.c || []), maxSimilarity: 0, dims: {
         rel: clamp01(rel),
         graphRaw,
         fresh: computeFresh(p, now),
@@ -599,10 +635,12 @@ export function rankForYou(candidates, limit, profile) {
   for (const x of raw) {
     const g = gmax > gmin ? (x.dims.graphRaw - gmin) / (gmax - gmin) : 0;
     const d = x.dims;
-    x.score = clamp01(
+    const baseScore = clamp01(
       WEIGHTS.rel * d.rel + WEIGHTS.graph * g + WEIGHTS.fresh * d.fresh + WEIGHTS.hot * d.hot +
       WEIGHTS.quality * d.quality + WEIGHTS.novelty * d.novelty + WEIGHTS.explore * d.explore,
     );
+    // 曝光疲劳：同一论文刚展示过会短期降权，分数不会因未点击而永久沉底，随 18 小时时间常数恢复
+    x.score = clamp01(baseScore * exposureFactor(rec, x.p.arxiv_id, now));
   }
 
   // ---- MMR 多样性重排 + 配额约束（单分类 ≤40%，同一作者 ≤2 篇） ----
@@ -630,7 +668,8 @@ export function rankForYou(candidates, limit, profile) {
     const pick = remaining.splice(bestIdx, 1)[0];
     selected.push(pick);
     for (const candidate of remaining) {
-      candidate.maxSimilarity = Math.max(candidate.maxSimilarity, cosine(candidate.feat.terms, pick.termMap));
+      const similarity = mixedSimilarity(candidate.feat.terms, pick.termMap, candidate.feat.c || [], pick.conceptMap);
+      candidate.maxSimilarity = Math.max(candidate.maxSimilarity, similarity);
     }
     const cat = pick.feat.primary || 'other';
     catCount.set(cat, (catCount.get(cat) || 0) + 1);

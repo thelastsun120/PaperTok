@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isSmoke = process.argv.includes('--smoke');
 const isMac = process.platform === 'darwin';
 // 隐藏系统标题栏：Windows/Linux 保留原生窗口按钮（主题色覆盖层），macOS 使用 hiddenInset 保留红绿灯
-const TITLEBAR_HEIGHT = 46;
+const TITLEBAR_HEIGHT = 56;
 function titleBarOverlay(theme) {
   const dark = theme === 'dark';
   return {
@@ -90,7 +90,7 @@ function createWindow() {
     height: 880,
     minWidth: 1024,
     minHeight: 700,
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#ECEEE5',
     show: !isSmoke,
     autoHideMenuBar: true,
     title: 'PaperTok · arXiv 论文速览',

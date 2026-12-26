@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { call, errMsg, fmtDate, track, cacheBadgeText, authorSearchQuery, keywordSearchQuery } from '../api';
 import { AbstractBlock, AuthorList, MathText, PaperMeta } from '../components/PaperDetail';
 import FolderPicker from '../components/FolderPicker';
+import Icon from '../components/Icon';
 import type { Favorite, Paper, SearchRequest, SearchResult, ToastFn } from '../types';
 
 interface Props {
@@ -156,78 +157,107 @@ export default function SearchPage({ toast, onLibraryChanged, request, onPickVen
   }
 
   return (
-    <main className="page">
+    <main className="page search-page">
+      <header className="page-header">
+        <div>
+          <div className="page-eyebrow">arXiv 与本地论文库</div>
+          <h1>检索论文</h1>
+          <p>优先从本地论文库快速检索，也可以跳过缓存直接从 arXiv 拉取最新结果。</p>
+        </div>
+      </header>
+
       <form className="search-bar" onSubmit={doSearch}>
-        <input
-          type="text"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="检索关键词、作者或主题（支持 au:/cat: 等检索式）"
-          autoFocus
-        />
-        <select value={field} onChange={(e) => setField(e.target.value)}>
-          {FIELDS.map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-          {SORTS.map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <select
-          value={max}
-          title="返回条数"
-          onChange={(e) => {
-            const v = Number(e.target.value);
-            setMax(v);
-            writePref('pt.searchMax', String(v));
-          }}
-        >
-          {MAXES.map((m) => (
-            <option key={m} value={m}>
-              最多 {m} 条
-            </option>
-          ))}
-        </select>
-        <select
-          value={rangeDays}
-          title="时间范围"
-          onChange={(e) => {
-            const v = Number(e.target.value);
-            setRangeDays(v);
-            writePref('pt.searchRange', String(v));
-          }}
-        >
-          {RANGES.map((r) => (
-            <option key={r.v} value={r.v}>
-              {r.l}
-            </option>
-          ))}
-        </select>
-        <button className="btn primary" type="submit" disabled={loading}>
-          {loading ? '检索中…' : '检索'}
-        </button>
-        <button
-          className="btn"
-          type="button"
-          onClick={() => execute(q, field, true)}
-          disabled={loading || !q.trim()}
-          title="跳过本地库，从 arXiv 拉取最新结果（会联网，较慢）"
-        >
-          ↻ 更新
-        </button>
+        <div className="search-query-row">
+          <div className="search-input-wrap">
+            <Icon name="search" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="输入关键词、论文标题或作者，支持 au: / cat: 检索式"
+              aria-label="检索关键词、作者或主题"
+              autoFocus
+            />
+            {q && <button type="button" className="search-clear" onClick={() => setQ('')} aria-label="清空检索词"><Icon name="close" /></button>}
+          </div>
+          <button className="btn primary search-submit" type="submit" disabled={loading}>
+            <Icon name="search" />{loading ? '检索中…' : '检索'}
+          </button>
+          <button
+            className="btn search-online-btn"
+            type="button"
+            onClick={() => execute(q, field, true)}
+            disabled={loading || !q.trim()}
+            title="跳过本地缓存，从 arXiv 拉取最新结果（会联网，较慢）"
+          >
+            <Icon name="refresh" />在线更新
+          </button>
+        </div>
+        <div className="search-filter-grid">
+          <label className="search-filter"><span>检索范围</span><select value={field} aria-label="检索范围" onChange={(e) => setField(e.target.value)}>
+            {FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select></label>
+          <label className="search-filter"><span>排序方式</span><select value={sortBy} aria-label="排序方式" onChange={(e) => setSortBy(e.target.value)}>
+            {SORTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select></label>
+          <label className="search-filter"><span>返回数量</span><select
+            value={max}
+            aria-label="返回数量"
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setMax(v);
+              writePref('pt.searchMax', String(v));
+            }}
+          >
+            {MAXES.map((m) => <option key={m} value={m}>最多 {m} 条</option>)}
+          </select></label>
+          <label className="search-filter"><span>时间范围</span><select
+            value={rangeDays}
+            aria-label="时间范围"
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setRangeDays(v);
+              writePref('pt.searchRange', String(v));
+            }}
+          >
+            {RANGES.map((r) => <option key={r.v} value={r.v}>{r.l}</option>)}
+          </select></label>
+        </div>
       </form>
-      <div className="search-meta">{meta}</div>
+      <div className="search-meta">
+        <span>{meta || (items.length ? `当前显示 ${items.length} 条结果` : '')}</span>
+        <span className="search-meta-tip">本地优先 · 修改筛选后点击「检索」生效</span>
+      </div>
+
+      {loading && <div className="skeleton search-skeleton"><span className="spinner" />正在检索论文，请稍候…</div>}
 
       {!loading && items.length === 0 && meta === '' && (
-        <div className="empty">
-          <strong>按关键词、作者或主题检索</strong>
-          首次检索会从 arXiv 拉取并存入本地库。
+        <div className="empty search-empty">
+          <span className="empty-icon"><Icon name="search" /></span>
+          <strong>从关键词、作者或主题开始</strong>
+          <p>检索结果会自动写入本地论文库，之后离线也能继续浏览和收藏。</p>
+          <div className="search-examples" aria-label="示例检索">
+            {[
+              { label: '多模态智能体', query: 'multimodal agent' },
+              { label: '强化学习后训练', query: 'reinforcement learning post-training' },
+              { label: 'cs.RO 机器人', query: 'cat:cs.RO' },
+            ].map((example) => (
+              <button key={example.query} type="button" className="search-example-chip" onClick={() => { setQ(example.query); setField('all'); void execute(example.query, 'all'); }}>
+                {example.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!loading && items.length === 0 && meta !== '' && (
+        <div className="empty search-empty">
+          <span className="empty-icon"><Icon name="search" /></span>
+          <strong>没有找到匹配的论文</strong>
+          <p>可以尝试放宽时间范围、减少限定词，或直接从 arXiv 在线拉取最新结果。</p>
+          <button className="btn small primary" type="button" onClick={() => execute(q, field, true)} disabled={!q.trim()}>
+            <Icon name="refresh" />从 arXiv 在线拉取
+          </button>
         </div>
       )}
 
@@ -260,13 +290,13 @@ export default function SearchPage({ toast, onLibraryChanged, request, onPickVen
             <AbstractBlock text={p.abstract} onExpand={() => track('expand', { paper: p })} />
             <div className="r-actions">
               <button className={`btn small ${saved ? 'saved' : ''}`} onClick={() => save(p)}>
-                {saved ? '★ 已收藏' : '☆ 收藏'}
+                <Icon name="star" />{saved ? '已收藏' : '收藏'}
               </button>
               <button className="btn small" onClick={() => download(p)}>
-                ⇩ 下载 PDF
+                <Icon name="download" />下载 PDF
               </button>
               <a className="btn small" href={p.abs_url} target="_blank" rel="noreferrer">
-                ↗ 打开 arXiv
+                <Icon name="external" />打开 arXiv
               </a>
             </div>
           </article>

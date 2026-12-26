@@ -8,6 +8,7 @@ import { SqliteStorage, openStorage } from '../electron/storage.js';
 import { cosine, rocchioVector, textVector } from '../electron/lexical.js';
 import * as cache from '../electron/cache.js';
 import * as core from '../electron/core.js';
+import { initRecommend, trackEvent, buildProfile, rankForYou, featureSimilarity, paperFeatures } from '../electron/recommend.js';
 
 const cleanups = new Map();
 
@@ -213,4 +214,53 @@ test('推荐入口支持空库、冷启动和 BM25 无匹配回退', async (t) =
   const fallback = await core.getFeedPage({ mode: 'foryou', limit: 6, cycle: false });
   assert.equal(fallback.items.length, 6);
   assert.equal(new Set(fallback.items.map((item) => item.arxiv_id)).size, 6);
+});
+
+
+test('混合相似度融合概念重合，能识别同概念不同措辞的论文', () => {
+  const a = paperFeatures({ title: 'Vision language pretraining', abstract: 'We align image and text representations.' });
+  const b = paperFeatures({ title: 'VLM instruction following', abstract: 'We train multimodal assistants for image text tasks.' });
+  assert.ok(a.c.some(([label]) => label === 'Vision-Language'));
+  assert.ok(b.c.some(([label]) => label === 'Vision-Language'));
+  const termOnly = cosine(a.terms, new Map(b.terms));
+  const blended = featureSimilarity(a, b);
+  assert.ok(blended > termOnly);
+  assert.ok(blended <= 1 && blended >= 0);
+});
+
+test('久远的 dislike 负反馈随时间衰减，不永久压低兴趣画像', () => {
+  const now = Date.now();
+  const DAY = 86400000;
+  const store = {
+    favorites: {}, history: [], downloads: {},
+    recommend: {
+      events: [
+        { type: 'search', q: 'quantum', t: now },
+        { type: 'dislike', id: 'old-dislike', title: 'Quantum computing', c: [['Quantum', 1]], cats: ['quant-ph'], primary: 'quant-ph', au: ['Old Author'], t: now - 120 * DAY },
+      ],
+    },
+  };
+  initRecommend({ getStore: () => store, save: () => {}, recall: () => [] });
+  const profile = buildProfile();
+  assert.ok((profile.cMap.get('Quantum') || 0) > 0, 'decayed dislike should no longer cancel the quantum interest');
+});
+
+test('曝光疲劳：刚展示过的论文下一批被降权，且记录最近展示时间', () => {
+  const store = { favorites: {}, history: [], downloads: {}, recommend: {} };
+  let saves = 0;
+  initRecommend({ getStore: () => store, save: () => { saves += 1; }, recall: () => [] });
+  trackEvent({ type: 'search', query: 'diffusion sampling generation' });
+  const published = new Date().toISOString();
+  const candidates = ['p1', 'p2', 'p3', 'p4'].map((id) => ({
+    arxiv_id: id, title: `Diffusion sampling generation ${id}`,
+    abstract: 'We propose a diffusion sampling generation model.',
+    categories: ['cs.CV'], primary_category: 'cs.CV', authors: [`Author ${id}`], tags: [], published,
+  }));
+  const first = rankForYou(candidates, 4, buildProfile()).items.map((x) => x.arxiv_id);
+  assert.equal(first.length, 2);
+  assert.ok(saves > 0);
+  for (const id of first) assert.ok(Number(store.recommend.exposures.lastShown[id]) > 0);
+  const second = rankForYou(candidates, 4, buildProfile()).items.map((x) => x.arxiv_id);
+  assert.equal(second.length, 2);
+  assert.ok(second.every((id) => !first.includes(id)), `second batch should prefer unexposed papers, got ${second.join(',')}`);
 });
