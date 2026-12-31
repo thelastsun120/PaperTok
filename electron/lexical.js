@@ -1,10 +1,22 @@
 // 与 SQLite unicode61 分词保持相近的规范化规则，用于免训练兴趣向量。
+// 英文按空白/标点分词；中文等无空格 CJK 文本使用相邻二字组（bigram），避免整段长句被当成一个词丢弃。
 const STOPWORDS = new Set(('a an and are as at be been being by can could did do does for from had has have how i if in into is it its may more most not of on or our ours should than that the their them these they this those through to under using via was we were what when where which while who will with would you your paper papers propose proposed present study results show method methods approach based').split(' '));
+const CJK_CLASS = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}';
+const SEGMENT_RE = new RegExp(`[${CJK_CLASS}]+|[^${CJK_CLASS}]+`, 'gu');
 
 export function tokenize(text = '') {
   const normalized = String(text).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  return (normalized.match(/[\p{L}\p{N}]+/gu) || [])
-    .filter((term) => term.length > 1 && term.length <= 48 && !STOPWORDS.has(term) && !/^\d+$/.test(term));
+  const words = [];
+  for (const segment of normalized.match(SEGMENT_RE) || []) {
+    const chars = [...segment];
+    if (chars.length && new RegExp(`^[${CJK_CLASS}]+$`, 'u').test(segment)) {
+      if (chars.length === 1) continue;
+      for (let index = 0; index + 1 < chars.length; index++) words.push(chars[index] + chars[index + 1]);
+    } else {
+      for (const term of segment.match(/[\p{L}\p{N}]+/gu) || []) words.push(term);
+    }
+  }
+  return words.filter((term) => term.length > 1 && term.length <= 48 && !STOPWORDS.has(term) && !/^\d+$/.test(term));
 }
 
 export function normalizeVector(entries, limit = 96) {

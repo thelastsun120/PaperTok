@@ -39,3 +39,6 @@ desktop.ini
 *.swo
 *~
 .workbuddy/
+
+# 外部评估/工具产生的二进制配置文件
+*.miora

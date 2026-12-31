@@ -526,7 +526,7 @@ export default function FeedPage({ filter, setFilter, toast, onLibraryChanged, o
           <div className="filter-banner">
             <span>
               {filter.kind === 'session' ? '专场：' : '探索：'}
-              <b style={{ color: 'var(--text)' }}>{filterName}</b>
+              <b style={{ color: 'var(--ink)' }}>{filterName}</b>
             </span>
             <button className="btn small ghost" onClick={() => setFilter({ kind: 'mode', mode: 'trending' })}>
               返回信息流

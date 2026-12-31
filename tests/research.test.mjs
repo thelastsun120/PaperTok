@@ -921,3 +921,67 @@ test('子主题分析失败后恢复只补未完成子主题，全局分析与�
   assert.ok(done.globalAnalysis.outlook);
   assert.equal(done.evidence[0].note.summary, '概括');
 });
+
+test('片段检索：零命中返回空，同页相邻重叠块与近重复块去重，标题词不被长查询截断', () => {
+  const unrelated = [
+    { id: 1, page: 1, text: 'This paper introduces a benchmark for code generation evaluation.' },
+    { id: 2, page: 2, text: 'Experiments show accuracy improvements over prior baselines.' },
+    { id: 3, page: 3, text: 'Ablations confirm each training component contributes.' },
+  ];
+  assert.deepEqual(selectPassages(unrelated, 'quantum entanglement photonic lattice', { limit: 4 }), []);
+
+  // 60 个无命中填充词之后才出现标题唯一关键词：旧实现 48 词截断会丢掉它并返回空
+  const longQuery = Array.from({ length: 60 }, (_, i) => `filler${i}`).join(' ') + ' calibration';
+  const titleChunks = [
+    { id: 1, page: 1, text: 'Unrelated introduction about robotic control systems.' },
+    { id: 2, page: 2, text: 'We propose retrieval calibration for sparse attention layers.' },
+  ];
+  const titlePicked = selectPassages(titleChunks, longQuery, { limit: 4 });
+  assert.deepEqual(titlePicked.map((item) => item.id), [2]);
+
+  // 同页相邻块（重叠分块）都命中时只保留得分更高的一块
+  const overlapA = 'recunk retrieval passage alpha ' + 'common filler words '.repeat(40);
+  const overlapB = 'common filler words '.repeat(40) + ' recunk retrieval passage beta';
+  const overlapPick = selectPassages([
+    { id: 10, page: 5, text: overlapA },
+    { id: 11, page: 5, text: overlapB },
+  ], 'recunk retrieval passage', { limit: 4 });
+  assert.equal(overlapPick.length, 1);
+
+  // 跨页不视为相邻重叠：不同页的两块都可入选
+  const crossPage = selectPassages([
+    { id: 20, page: 1, text: 'retrieval evaluation methods on open datasets' },
+    { id: 21, page: 2, text: 'retrieval evaluation metrics and benchmark results' },
+  ], 'retrieval evaluation', { limit: 4 });
+  assert.equal(crossPage.length, 2);
+});
+
+test('PDF 分块：密集长文超过 400 块时不再静默丢弃后页', () => {
+  const pages = Array.from({ length: 60 }, (_, index) => ({
+    page: index + 1,
+    text: `Section ${index + 1}. ` + 'result method analysis evaluation experiment conclusion '.repeat(150),
+  }));
+  const chunks = chunkPages(pages);
+  assert.ok(chunks.length > 400);
+  assert.equal(Math.max(...chunks.map((chunk) => chunk.page)), 60);
+  assert.ok(chunks.some((chunk) => chunk.page === 60));
+});
+
+test('全文与查询无词面交集时不误标为全文证据，回退摘要并继续生成报告', async (t) => {
+  const { runtime } = fixture(t, {
+    loadFullText: async () => ({
+      pages: [{ page: 1, text: 'A quantum photonic lattice experiment with entangled states and optical cavities. '.repeat(5) }],
+      totalPages: 1,
+    }),
+  });
+  runtime.settingsSet({ baseUrl: model.baseUrl, model: model.model });
+  runtime.keySet(model.apiKey);
+  const { id } = runtime.start({ question: '比较检索评测方法' });
+  const done = await waitFor(runtime, id, 'completed');
+  const evidence = done.evidence[0];
+  assert.equal(evidence.location, 'abstract');
+  assert.equal(evidence.passages, undefined);
+  assert.equal(evidence.fulltextStatus, 'failed');
+  assert.match(evidence.fulltextError, /全文未切分出可用片段/);
+  assert.deepEqual(done.fulltextSummary, { total: 1, succeeded: 0, failed: 1 });
+});

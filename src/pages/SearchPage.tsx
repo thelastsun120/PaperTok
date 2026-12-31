@@ -160,9 +160,9 @@ export default function SearchPage({ toast, onLibraryChanged, request, onPickVen
     <main className="page search-page">
       <header className="page-header">
         <div>
-          <div className="page-eyebrow">arXiv 与本地论文库</div>
+          <div className="page-eyebrow">arXiv 检索与本地缓存</div>
           <h1>检索论文</h1>
-          <p>优先从本地论文库快速检索，也可以跳过缓存直接从 arXiv 拉取最新结果。</p>
+          <p>优先读取本地检索缓存；未命中或点击「在线更新」时从 arXiv 拉取最新结果。</p>
         </div>
       </header>
 
@@ -226,7 +226,7 @@ export default function SearchPage({ toast, onLibraryChanged, request, onPickVen
       </form>
       <div className="search-meta">
         <span>{meta || (items.length ? `当前显示 ${items.length} 条结果` : '')}</span>
-        <span className="search-meta-tip">本地优先 · 修改筛选后点击「检索」生效</span>
+        <span className="search-meta-tip">优先读取缓存 · 修改筛选后点击「检索」生效</span>
       </div>
 
       {loading && <div className="skeleton search-skeleton"><span className="spinner" />正在检索论文，请稍候…</div>}
@@ -235,7 +235,7 @@ export default function SearchPage({ toast, onLibraryChanged, request, onPickVen
         <div className="empty search-empty">
           <span className="empty-icon"><Icon name="search" /></span>
           <strong>从关键词、作者或主题开始</strong>
-          <p>检索结果会自动写入本地论文库，之后离线也能继续浏览和收藏。</p>
+          <p>检索结果会写入本地检索缓存与论文库，再次检索或离线时可复看与收藏。</p>
           <div className="search-examples" aria-label="示例检索">
             {[
               { label: '多模态智能体', query: 'multimodal agent' },

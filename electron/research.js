@@ -459,7 +459,8 @@ export function createResearchRuntime({ db, search, postJson, getPapers = () => 
           if (record && Array.isArray(record.pages) && record.pages.length) {
             try {
               const chunks = chunkPages(record.pages);
-              const queryText = [...(task.queries || []), task.question, item.title].join(' ');
+              // 标题词通常最干净、噪声最少，放在最前以降低 64 词项上限时被检索词/问题挤掉的风险
+              const queryText = [item.title, ...(task.queries || []), task.question].join(' ');
               const picked = selectPassages(chunks, queryText, { limit: FULLTEXT_PASSAGE_LIMIT });
               if (picked.length) {
                 item.location = 'full_text';

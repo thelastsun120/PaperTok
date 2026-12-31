@@ -26,11 +26,11 @@
 
 ## 👀 界面概览
 
-![PaperTok 发现页（浅色）](./preview.png)
+![PaperTok 发现页（浅色）](./docs/preview.png)
 
-*浅色「文献卡片盒」：热门 / 为你推荐 / 随机三种信息流，支持详细与平铺两种浏览模式*
+*浅色「文献卡片盒」：顶部图标导航 + 信息流工具栏，详细 / 平铺两种浏览模式；新版 frontdesign v2 界面*
 
-![PaperTok 发现页（深色）](./preview-dark.png)
+![PaperTok 发现页（深色）](./docs/preview-dark.png)
 
 *深色「夜读卡片盒」：跟随系统主题，也可在顶栏一键切换并记忆偏好*
 
@@ -108,7 +108,7 @@ flowchart LR
 
 | 层级 | 技术选型 |
 | --- | --- |
-| 桌面壳 | Electron 45，隐藏系统标题栏与 `titleBarOverlay`，`contextIsolation` + preload 白名单 |
+| 桌面壳 | Electron 45，隐藏系统标题栏与 `titleBarOverlay`，`contextIsolation` + `sandbox` + preload 白名单 + CSP |
 | 界面 | React 19、TypeScript 7、Vite 8、纯 CSS 双主题（无 UI 框架） |
 | 服务层 | Node.js ESM；`electron/core.js` 统一 `dispatch`，Electron 与浏览器预览共用同一套业务层 |
 | 存储 | Node 内置 `node:sqlite`（WAL、FTS5、事务）；`records` 通用 KV、`papers` 全文索引、`behavior_events` |
@@ -146,8 +146,7 @@ arxiv_desktop/
 ├─ server.js             # 浏览器预览服务器（127.0.0.1:8790 + /api/core）
 ├─ scripts/net-diag.mjs  # 分层网络诊断
 ├─ tests/                # research / recommendation / feed-sync 测试（node --test）
-├─ docs/                 # TECHNICAL.md / RESEARCH_AGENT.md
-├─ preview.png / preview-dark.png
+├─ docs/                 # TECHNICAL.md / RESEARCH_AGENT.md / preview*.png
 └─ data/                 # 运行时数据（已 gitignore）：papertok.sqlite、pdfs/、fulltext/
 ```
 
@@ -261,7 +260,7 @@ API 地址：http://127.0.0.1:11434/v1
 
 ## 🧪 测试与验证
 
-- `npm test`（即 `node --test tests/*.test.mjs`）：当前 **39 项全部通过**，覆盖推荐、分页刷新与研究助手的检索规划、语义筛选、全文片段提取/分块/BM25、片段引用校验、失败降级、结构化笔记与多阶段分析、断点续跑、多模型密钥隔离、附件与引用论文、任务/分组管理；
+- `npm test`（即 `node --test tests/*.test.mjs`）：当前 **44 项全部通过**，覆盖推荐（含曝光疲劳、混合相似度、中文概念/分词）、分页刷新与研究助手的检索规划、语义筛选、全文片段提取/分块/BM25（含零命中回退、标题词优先、跨页覆盖与重叠去重）、片段引用校验、失败降级、结构化笔记与多阶段分析、断点续跑、多模型密钥隔离、附件与引用论文、任务/分组管理；
 - 类型检查：`node node_modules/typescript/bin/tsc --noEmit`；
 - 构建：`npm run build`（Vite，当前保留单块超过 500 kB 的提示）；
 - 桌面冒烟：`npm run smoke`（检查页面加载及「研究助手」「设置」页签导航）；

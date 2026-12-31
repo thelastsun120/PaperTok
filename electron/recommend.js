@@ -16,37 +16,37 @@ const EVENT_WEIGHTS = {
 };
 const EVENT_TYPES = new Set(['view', 'save', 'note', 'download', 'open_abs', 'expand', 'search', 'search_click', 'area_pick', 'dislike']);
 
-// 受控概念词表（标签 + 正则），同义写法合并到同一概念
+// 受控概念词表（标签 + 中英文同义正则），同义写法合并到同一概念
 const CONCEPT_DEFS = [
-  ['LLM', /\b(llms?|large[-\s]language[-\s]models?)\b/i],
-  ['Agent', /\bagents?\b|agentic|multi[-\s]agent/i],
-  ['RAG', /\brag\b|retrieval[-\s]augmented/i],
-  ['Retrieval', /\bretriev(?:al|er|e|ing)\b/i],
-  ['Evaluation', /\bevaluat(?:e|ion|ing|ed)\b/i],
-  ['Benchmark', /\bbenchmarks?\b/i],
-  ['Diffusion', /\bdiffusion\b/i],
-  ['Multimodal', /\bmulti[-\s]?modal/i],
-  ['Transformer', /\btransformers?\b/i],
-  ['Reinforcement Learning', /\breinforcement learning\b|\brlhf\b/i],
-  ['Alignment', /\balign(?:ment|ed)?\b/i],
-  ['Reasoning', /\breasoning\b/i],
-  ['Computer Vision', /\bcomputer vision\b|image classification|object detection|image segmentation/i],
-  ['Vision-Language', /\bvision[-\s]language\b|\bvlms?\b|image[-\s]text/i],
-  ['Federated Learning', /\bfederated\b/i],
-  ['Graph Neural Networks', /\bgraph neural\b|\bgnns?\b|graph convolution/i],
-  ['Code Generation', /\bcode generation\b|\bcode llm\b|\bcoding\b/i],
-  ['Robotics', /\brobot(?:ic|ics|s)?\b/i],
-  ['AI Safety', /\bsafety\b|jailbreak|harmful\b/i],
-  ['Hallucination', /\bhallucinat/i],
-  ['Fine-tuning', /\bfine[-\s]?tun(?:e|ing|ed)?\b|instruction tuning/i],
-  ['Prompting', /\bprompts?\b|\bprompting\b/i],
-  ['Embedding', /\bembeddings?\b/i],
-  ['Medical', /\bmedical\b|\bclinical\b|\bbiomedical\b|\bhealthcare\b/i],
-  ['Speech', /\bspeech\b|\baudio\b/i],
-  ['Efficiency', /\befficien(?:t|cy)\b|\bprun(?:ing|e)\b|quantiz/i],
-  ['3D Vision', /\b3d\b|point cloud|\bnerf\b/i],
-  ['Time Series', /\btime[-\s]series\b/i],
-  ['Quantum', /\bquantum\b/i],
+  ['LLM', /\b(llms?|large[-\s]language[-\s]models?)\b|大语言模型|大型语言模型|大模型/i],
+  ['Agent', /\bagents?\b|agentic|multi[-\s]agent|多智能体|智能体|智能代理/i],
+  ['RAG', /\brag\b|retrieval[-\s]augmented|检索增强/i],
+  ['Retrieval', /\bretriev(?:al|er|e|ing)\b|文本检索|信息检索|密集检索|检索器/i],
+  ['Evaluation', /\bevaluat(?:e|ion|ing|ed)\b|评估|评测|评价/i],
+  ['Benchmark', /\bbenchmarks?\b|基准测试|评测基准|基准/i],
+  ['Diffusion', /\bdiffusion\b|扩散模型|扩散/i],
+  ['Multimodal', /\bmulti[-\s]?modal|多模态/i],
+  ['Transformer', /\btransformers?\b|变换器/i],
+  ['Reinforcement Learning', /\breinforcement learning\b|\brlhf\b|强化学习|人类反馈强化学习/i],
+  ['Alignment', /\balign(?:ment|ed)?\b|对齐/i],
+  ['Reasoning', /\breasoning\b|推理/i],
+  ['Computer Vision', /\bcomputer vision\b|image classification|object detection|image segmentation|计算机视觉|图像分类|目标检测|图像分割/i],
+  ['Vision-Language', /\bvision[-\s]language\b|\bvlms?\b|image[-\s]text|视觉语言|视觉-语言|图文匹配|图文对齐/i],
+  ['Federated Learning', /\bfederated\b|联邦学习/i],
+  ['Graph Neural Networks', /\bgraph neural\b|\bgnns?\b|graph convolution|图神经网络|图卷积/i],
+  ['Code Generation', /\bcode generation\b|\bcode llm\b|\bcoding\b|代码生成/i],
+  ['Robotics', /\brobot(?:ic|ics|s)?\b|机器人/i],
+  ['AI Safety', /\bsafety\b|jailbreak|harmful\b|ai安全|模型安全|安全对齐|越狱/i],
+  ['Hallucination', /\bhallucinat|幻觉/i],
+  ['Fine-tuning', /\bfine[-\s]?tun(?:e|ing|ed)?\b|instruction tuning|微调|指令微调/i],
+  ['Prompting', /\bprompts?\b|\bprompting\b|提示词|提示工程|提示学习/i],
+  ['Embedding', /\bembeddings?\b|嵌入向量|向量表示/i],
+  ['Medical', /\bmedical\b|\bclinical\b|\bbiomedical\b|\bhealthcare\b|医疗|医学|临床|生物医学/i],
+  ['Speech', /\bspeech\b|\baudio\b|语音|音频/i],
+  ['Efficiency', /\befficien(?:t|cy)\b|\bprun(?:ing|e)\b|quantiz|模型压缩|剪枝|量化|高效推理|轻量化/i],
+  ['3D Vision', /\b3d\b|point cloud|\bnerf\b|三维|点云/i],
+  ['Time Series', /\btime[-\s]series\b|时间序列/i],
+  ['Quantum', /\bquantum\b|量子/i],
 ];
 
 // 「探索」页的领域 → 画像种子（分类 + 概念）
@@ -598,7 +598,12 @@ export function rankForYou(candidates, limit, profile) {
     for (const a of feat.au || []) auAff = Math.max(auAff, Math.min(1, (profile.auMap.get(a) || 0) / profile.maxAu));
     let rel = 0.7 * relConcept + 0.2 * catAff + 0.1 * auAff;
     if (lexical.size) {
-      rel = 0.5 * (bm25Scores.get(p.arxiv_id) || 0) + 0.3 * cosine(feat.terms, lexical) + 0.15 * catAff + 0.05 * auAff;
+      const bm25 = bm25Scores.get(p.arxiv_id) || 0;
+      const termCosine = cosine(feat.terms, lexical);
+      // 中文查询或跨语言场景可能只有画像概念命中、没有词面重叠（lexical 无可匹配词项），此时退回概念相关度
+      if (bm25 > 0 || termCosine > 0) {
+        rel = 0.5 * bm25 + 0.3 * termCosine + 0.15 * catAff + 0.05 * auAff;
+      }
     }
     if (profile.muted.size && pairs.some(([label]) => profile.muted.has(label))) rel *= 0.3; // 屏蔽概念降权
 

@@ -8,6 +8,8 @@ export const FULLTEXT_CACHE_VERSION = 'v1';
 export const FULLTEXT_CHUNK_CHARS = 1000;
 export const FULLTEXT_CHUNK_OVERLAP = 120;
 export const FULLTEXT_MAX_PAGES = 80;
+export const FULLTEXT_MAX_CHUNKS = 1200;
+export const FULLTEXT_QUERY_TERMS = 64;
 export const FULLTEXT_PASSAGE_LIMIT = 4;
 
 export function normalizePageText(text) {
@@ -61,11 +63,11 @@ export function chunkPages(pages, { maxChars = FULLTEXT_CHUNK_CHARS, overlap = F
     const text = String(entry?.text || '').trim();
     if (!text) continue;
     if (text.length <= maxChars) {
-      chunks.push({ id: chunks.length + 1, page, text });
+      if (text.length >= 40) chunks.push({ id: chunks.length + 1, page, text });
       continue;
     }
     let start = 0;
-    while (start < text.length && chunks.length < 400) {
+    while (start < text.length && chunks.length < FULLTEXT_MAX_CHUNKS) {
       let end = Math.min(start + maxChars, text.length);
       if (end < text.length) {
         const windowText = text.slice(start, end);
@@ -89,16 +91,16 @@ export function chunkPages(pages, { maxChars = FULLTEXT_CHUNK_CHARS, overlap = F
   return chunks;
 }
 
-// 片段级检索：以研究问题、模型生成的检索词与论文标题为查询，用 BM25 排序选出最相关片段
+// 片段级检索：以论文标题、规划检索词与研究问题为查询，用 BM25 排序选出最相关片段
 export function selectPassages(chunks, queryText, { limit = FULLTEXT_PASSAGE_LIMIT } = {}) {
   const list = (chunks || []).filter((chunk) => chunk && chunk.text);
   if (!list.length || limit <= 0) return [];
-  const queryTerms = [...new Set(tokenize(queryText))].slice(0, 48);
+  const queryTerms = [...new Set(tokenize(queryText))].slice(0, FULLTEXT_QUERY_TERMS);
   const docs = list.map((chunk) => {
     const tokens = tokenize(chunk.text);
     const tf = new Map();
     for (const token of tokens) tf.set(token, (tf.get(token) || 0) + 1);
-    return { chunk, length: tokens.length || 1, tf };
+    return { chunk, length: tokens.length || 1, tf, termSet: new Set(tf.keys()) };
   });
   const averageLength = docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length || 1;
   const documentFrequency = new Map();
@@ -118,12 +120,29 @@ export function selectPassages(chunks, queryText, { limit = FULLTEXT_PASSAGE_LIM
       const idf = Math.log(1 + (docs.length - df + 0.5) / (df + 0.5));
       score += idf * (frequency * (k1 + 1)) / (frequency + k1 * (1 - b + b * (doc.length / averageLength)));
     }
-    return { chunk: doc.chunk, score };
+    return { chunk: doc.chunk, score, termSet: doc.termSet };
   });
-  scored.sort((a, b2) => b2.score - a.score || a.chunk.id - b2.chunk.id);
-  const picked = scored.slice(0, Math.max(1, limit)).map((item) => item.chunk);
-  picked.sort((a, b2) => a.id - b2.id);
-  return picked.map((chunk) => ({ id: chunk.id, page: chunk.page, text: chunk.text }));
+  // 零分（没有任何查询词命中）不入选：全部无匹配时返回空，让调用方回退摘要证据
+  const positive = scored.filter((item) => item.score > 1e-9);
+  if (!positive.length) return [];
+  positive.sort((a, b2) => b2.score - a.score || a.chunk.id - b2.chunk.id);
+
+  // 选取：同页相邻块共享重叠文本，只保留得分更高者；与已选片段词项 Jaccard >= 0.8 的近重复块跳过
+  const jaccard = (setA, setB) => {
+    if (!setA.size || !setB.size) return 0;
+    let inter = 0;
+    for (const term of setA) if (setB.has(term)) inter += 1;
+    return inter / (setA.size + setB.size - inter);
+  };
+  const chosen = [];
+  for (const item of positive) {
+    if (chosen.length >= limit) break;
+    if (chosen.some((pick) => pick.chunk.page === item.chunk.page && Math.abs(pick.chunk.id - item.chunk.id) <= 1)) continue;
+    if (chosen.some((pick) => jaccard(pick.termSet, item.termSet) >= 0.8)) continue;
+    chosen.push(item);
+  }
+  chosen.sort((a, b2) => a.chunk.id - b2.chunk.id);
+  return chosen.map((item) => ({ id: item.chunk.id, page: item.chunk.page, text: item.chunk.text }));
 }
 
 // 全文加载器：优先读本地 JSON 文本缓存与 PDF 缓存，缺失时按最小间隔下载并解析

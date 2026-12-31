@@ -43,16 +43,18 @@ arxiv_desktop/
 
 ### 1.1 视觉设计（frontend-design：浅色 / 深色双主题）
 
-- **概念**：「文献卡片盒 / Risograph 索引卡」——冷灰绿纸面 + 墨色文字 + 墨蓝主色 + 朱柿/苔绿少量强调；论文标题与版块标题用衬线（Source Serif 4 / Noto Serif SC → Songti SC → Georgia → 微软雅黑回退），界面与长文用系统无衬线（Segoe UI Variable / Segoe UI → PingFang SC / 微软雅黑 → Noto Sans SC），正文基准 15px / 1.68，研究助手报告 15px / 1.88，最小元信息字号 11–12px。2px 小圆角；硬投影只保留在主卡片（`--shadow-card: 8px 8px 0`）与「下一条」/主按钮（`--shadow-ink`）；无毛玻璃、无渐变装饰、无 emoji。纸张底色上用 `--bg-glow-a / --bg-glow-b` 叠加极淡的钴蓝（右上）与朱柿（左下）角落晕染，避免大面积平涂单调。品牌标记 `.brand .dot` 改为双色书签条（钴蓝 + 底部朱柿）。
+- **概念**：「文献卡片盒 / Risograph 索引卡」——冷灰绿纸面 + 墨色文字 + 墨蓝主色 + 朱柿/苔绿少量强调；标题用衬线（Source Serif 4 / Noto Serif SC → Songti SC → Georgia → 微软雅黑回退），界面与长文用系统无衬线（Segoe UI Variable / Segoe UI → PingFang SC → 微软雅黑 → Noto Sans SC），正文基准 **14px / 1.65**（frontdesign v2 统一），研究助手报告 15px / 1.88，最小元信息字号 11–12px。**圆角体系 `--r-sm/md/lg: 6 / 9 / 12px`**，卡片保留墨蓝硬投影、弹窗/抽屉使用轻量背景模糊；纸张底色叠加极淡钴蓝/朱柿角落晕染。品牌标记为双色书签条（钴蓝 + 底部朱柿），品牌文字改为「PaperTok · 本地论文工作台」，作为返回发现页的按钮。
+- **frontdesign v2 页面规范**：顶栏 `--topbar-h: 56px`（与 Electron `titleBarOverlay` 高度一致），图标导航 + 收藏/下载数字徽标；各页统一 `.page-header` 标题区（eyebrow / 衬线大标题 / 说明）与 `page-eyebrow`。探索页新增目录概览卡片与中文区块标题（热门研究方向默认展开、方法库默认展开，其余收起），方法/任务支持本地搜索与分页展开；检索页为查询输入行 + 筛选网格 + 示例检索 chip；收藏页新增标题/作者/关键词/笔记本地筛选；下载页为 4 状态统计卡片（可点击筛选）+ 位置栏；设置页为分组侧栏 + 模型/数据卡片。`DownloadTray` 可折叠，并在下载/研究助手/设置页签隐藏，避免遮挡底部操作区；`FeedPage` 列表/详细视图均带位置或进度提示。旧版样式与 v2 覆盖层已按组件合并为单一定义：`styles.css` 按「设计令牌 → 基础/重置 → 关键帧 → 顶栏 → 页面骨架 → 通用控件 → 各页面（发现/探索/检索/收藏/下载/研究助手/设置）→ 弹层 → 响应式」组织，同一选择器不再出现「前半段旧规则 + 后半段覆盖」的双层写法；全局 `!important` 仅保留在 `prefers-reduced-motion` 块中，选中态圆角统一为 8px（原 hover/active 偶发 6px），响应式断点按 1260 / 1180 / 1024 / 900 / 820 / 760 / 680 / 560 / 360 由宽到窄集中定义。
 - **信息层次与留白（v0.6 精修）**：页面左右 28px / 顶部 28px 留白；工具栏（`.feed-opts`、`.dl-summary`）收敛为 `1px solid var(--rule-soft)` 的浅底横条，替代多条通栏横线；`.meta-grid.compact`（发现详情 / 检索结果 / 收藏卡片共用）改为无边框浅色条；`.tldr` 改为 `rule` 细边 + 软底色，标签去描边改三色 wash 色块；`.paper-card` 内边距 26/32px，操作行以 `rule-soft` 细线与上方分隔，`不感兴趣` 退到右侧弱化；空态 / 骨架改为 `rule` 虚线浅底。
 - **组件节奏统一**：控件高度基准化——小按钮 28px、普通按钮 32px、工具栏 select 28px、检索栏 select/按钮 34px、收藏夹输入 30px、收藏卡片下拉 28px；禁用主按钮改为浅灰底 + 弱文字（不再出现半透明蓝块）；交互 hover 统一为描边变墨色 + 轻投影，仅主操作保留品牌硬投影。
 - **探索页**：`Top Domain / Trending Domain` 子标题改为墨色小标题 + 钴蓝/朱柿方块标记（不再全大写蓝色）；历史 `近30天 N` 橙色药丸改为朱柿纯文字，论文数改为中性纯文字；`Method Library / Task Library` 卡片重构为「标题（衬线无）/ 简介 2 行 / 底部数据行」，趋势分、论文数、年份放到底部弱化展示，减少每张卡片右上角的重复色块；会议年份改为中性数字；领域 / 研究者 / 顶会 chips 统一 `rule` 描边 + hover 墨色填充，去除逐 chip 的位移硬投影。
 - **浅色主题**（`:root`）：`--paper #ECEEE5` / `--sheet #FBFAF4` / `--ink #17202A` / `--cobalt #2B45D4` / `--persimmon #E4552F` / `--moss #1B7A58`；硬投影墨蓝。
 - **深色主题**（`:root[data-theme="dark"]`）：夜读卡片盒——`--paper #0F151B` / `--sheet #172029` / `--ink #ECE8DD`（暖纸白）/ `--cobalt #6C86FF` / `--persimmon #FF7B58` / `--moss #42C093`；高亮色上文字改用 `--on-accent #0E1524` 保证对比；卡片硬投影改为 `#3B4FB8`；下载托盘在深色下反转为浅色便签（tray 独立 token）。所有颜色通过 CSS 变量，`data-theme` 切换无重渲染。
-- **主题切换**：`App.tsx` 的 `theme` 状态（`initialTheme`：`?theme=` 查询参数 → `localStorage['pt.theme']` → 系统 `prefers-color-scheme`），写入 `<html data-theme>` 并记忆；顶栏右侧 `.theme-btn`（`◐ 深色/浅色`）切换。`index.html` 头部内联脚本在首帧前设置 `data-theme`，避免深色启动闪白。
+- **主题切换与首帧**：主题逻辑集中在 `src/theme.ts`（`readInitialTheme`：`?theme=` 查询参数 → `localStorage['pt.theme']` → 系统 `prefers-color-scheme`；`applyTheme` 写入 `<html data-theme>` 并记忆），`src/main.tsx` 在 `createRoot` 前调用 `applyTheme(readInitialTheme())`，移除 `index.html` 内联脚本以配合严格 CSP；`App.tsx` 的 `theme` 状态与顶栏 `.theme-btn`（图标 + 深色/浅色）继续负责运行时切换与 `setTitleBarTheme`。
 - **交互与可达性**：`:focus-visible` 钴蓝 2px 描边；`prefers-reduced-motion` 关闭动画；响应式断点 820px；卡片切换保留 `slipInBottom/Top` 一个编排动效；`#explore/#search/#library/#downloads` 哈希可直达页签；全局 Toast 带 `role="status"` / `role="alert"` 与重播动画。
 - **研究助手视觉与交互精修**：报告改用 `src/components/ReportMarkdown.tsx` 渲染 Markdown（标题、表格、代码块、列表、引用块、粗斜体、行内 KaTeX 公式与 `[E#]` / `[E#.#]` 引用胶囊，不注入未转义 HTML）；非完成任务显示七阶段步骤条（全文/笔记阶段含子进度），状态以 `data-status` 胶囊与状态点区分；执行记录超过 6 条在非运行态折叠、候选论文默认折叠（`Disclosure` 保持用户手动开合不被轮询重置）；引用跳转平滑滚动并对证据卡与目标片段加闪光高亮；阅读/选文弹窗支持 Esc 与遮罩点击关闭（阅读器打开自动聚焦正文），产出抽屉支持 Esc 关闭；输入框 `field-sizing: content` 自动增高（带 `@supports` 回退）；欢迎页提供 3 张示例问题卡片，骨架屏带微光扫过，窄屏（≤560px）阶段条与顶栏 48px 紧凑适配，全部新动效遵循 `prefers-reduced-motion`。
-- **文件**：`src/styles.css`（全部 token 与组件样式，双主题）、`src/App.tsx`（主题/页签状态）、`index.html`（首帧主题脚本）；预览图 `preview.png`（浅色）、`preview-dark.png`（深色）。
+- **文件**：`src/styles.css`（单层合并后的全部 token、组件样式与响应式规则，双主题，约 1900 行）、`src/App.tsx`（主题/页签状态）、`src/theme.ts`（首帧主题读写）、`src/components/Icon.tsx`（内联 SVG 图标集）；预览图 `docs/preview.png`（浅色）、`docs/preview-dark.png`（深色，frontdesign v2 实拍）。
+- **安全基线**：Electron 正式窗口与 smoke 窗口均启用 `sandbox: true` + `contextIsolation: true` + `nodeIntegration: false`，`setWindowOpenHandler` 仅把 http(s) 外链交给系统浏览器；`index.html` 设置 CSP（`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'`）；API Key 使用 `safeStorage` 异步 API（`isAsyncEncryptionAvailable` / `encryptStringAsync` / `decryptStringAsync`，必要时 `shouldReEncrypt` 重写）加密保存至应用配置，且按模型配置 id 隔离。
 
 ## 2. 运行时架构与调用链
 
@@ -199,7 +201,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
   - 保活池：`cacheMod.putRefs('pool:v1:pwc:merged', ids)` 写入 pinned 引用条目（不读写论文正文、淘汰时受保护），避免仅由 PwC 合并入库的论文在 `gcPapers()` 回收时被清掉；保留最近 600 篇。
 - **PwC 目录快照与探索页实体化（`electron/catalog.js`）**：
   - 数据来源：`/api/v1/methods`（分页 `page&page_size=100` 共 686）、`/api/v1/tasks`（324）、`/api/v1/areas/with-tasks/`（All Domains：6 个 Research Area 分组，Audio 22 / General 37 / Language 23 / Other 17 / Video 20 / Vision 72 共 191 个顶层任务，保留分区简介、任务数、分区论文总数与每任务论文数；`normalizeTaskAreas`）、`/api/v1/conferences`（28）、`/api/v1/papers/trending?limit=20`、`/api/v1/methods/trending`（按 slug 合并 `trend_score / recent_paper_count`）、`/api/v1/tasks/top?limit=8`（Top Domain：按 `paper_count` 排序）、`/api/v1/tasks/trending?limit=8`（Trending Domain：`recent_paper_count / trend_score`，并带 `recent_days=30`）；所有请求走 `pwc.js` 的 `pwcApiGet` 同一串行限速队列，单页失败重试 1 次，各来源独立容错；快照存 SQLite 的 `catalog` 命名空间（v2，描述裁剪 240 字，约 418KB）。
-  - 探索页结构（`ExplorePage.tsx`）：Trending Research（两列：**Top Domain** 8 个展示论文数 / **Trending Domain** 8 个展示 `近30天 N`）→ **Method Library**（搜索 `Search methods…` + 趋势优先 + 每次展开 40 个）→ **Task Library**（搜索 `Search tasks…`）→ **All Domains**（`taskAreas` 6 个分区卡片：名称 + `N tasks · M papers` + 2 行简介 + 任务双列目录，每项显示任务名与论文数，点击进入 `任务 · X` 流；副标题 `Browse research by area. Click any task to see trending work.`）→ 会议（PwC 28 个会议卡片；原内置顶会与期刊 chips 已移除）→ 研究领域 → 研究者；右上角「↻ 同步目录」与同步时间。各区块标题为 `.section-toggle` 按钮（`aria-expanded`），默认收起，点击展开内容、再点收起；`LibrarySection` 用内部 `open` 状态，其余区块用 `ExplorePage` 的 `openSections` 状态；收起时隐藏内容并收紧下边距，数量徽标保留。页签隐藏时保留，每次切回刷新本地快照。
+  - 探索页结构（`ExplorePage.tsx`，v2）：顶部 `page-header`（eyebrow、标题「探索研究方向」、说明、同步时间与「同步目录」）→ **目录概览卡片**（热门研究方向 / 领域与细分任务 / 学术会议目录 / 我的兴趣订阅，点击平滑滚动并展开对应区块）→ **热门研究方向**（默认展开；高热度方向 / 近期上升方向两列，Top Domain / Trending Domain 各 8 个）→ **方法库**（`defaultOpen`，中文搜索框「搜索方法名称或描述…」+ 趋势优先 + 每次展示 20 个/「显示更多」每次 +40）→ **任务库**（默认收起，中文搜索 + 同样分页）→ **全部领域**（`taskAreas` 6 个分区卡片：名称 + `N tasks · M papers` + 简介 + 任务双列目录，点击进入 `任务 · X` 流）→ **学术会议**（PwC 28 个会议卡片）→ **研究领域订阅 / 研究者订阅**。区块标题为 `.section-toggle` 按钮（`aria-expanded` + 展开/收起提示）；`LibrarySection` 使用内部 `open`/`query`/`limit` 状态，其余区块用 `ExplorePage` 的 `openSections` 状态（初始仅 `trending: true`）；页签隐藏时保留，每次切回刷新本地快照。
   - 实体流：点击领域 / 方法 / 任务 / 会议分别生成 `FeedFilter = {kind:'task'|'method', id:slug, name}`、`{kind:'venue', id:'pwc:<slug>', name}` 或（保留）`{kind:'paper', id, name}` → App 设置 filter 并切到发现页；`FeedPage.poolArgsOf` 转成 `taskId / methodId / venueId / paperId`。Top/Trending Domain 均进入「任务 · X」流；`feedLabel` 输出「方法 · X」「任务 · X」「论文 · 标题」；`localSourceExtras` 按 `methods/tasks` 列表做归一化名称匹配（忽略大小写、括号与标点）。
   - **这些探索实体流的更新主源为 PwC**（`electron/pwc.js` `fetchEntityPapers(kind, slug, limit)` → `normalizeEntityPapers(data,{now, venueOverride})` / `mergeEntityPaper`；`core.js` `pwcEntityOf / entityPoolKey / pullPwcEntity`）：
     - 请求 `GET /methods/{slug}/papers`、`/tasks/{slug}/papers`、`/conferences/{slug}/papers`（`page=1&page_size=count`，上限 100）；列表对象自带 `citation_count / repositories / hf_* / leaderboard_ranks / tasks / methods / tldr`，归一化时直接写 `pwc.*` 并置 `pwc.enriched_at=now`（打开详情不再重复增强）。
@@ -215,7 +217,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 
 ### 6.2 收藏 / 收藏夹 / 笔记与独立下载页
 
-- **收藏页（`LibraryPage.tsx`）只负责收藏管理**：收藏列表、收藏夹、笔记、导出（BibTeX / 纯文本 / CSV，按当前筛选列表导出）。下载队列与下载目录管理已拆到独立的「下载」页签。
+- **收藏页（`LibraryPage.tsx`）只负责收藏管理**：收藏列表、收藏夹、笔记、导出（BibTeX / 纯文本 / CSV，按当前筛选列表导出；当前列表为空时导出按钮禁用）。v2 新增 `libraryQuery` 本地筛选框，按标题、作者、关键词与笔记做大小写不敏感子串匹配（作用域为当前收藏夹），无匹配时显示专用空态与「清空筛选」。下载队列与下载目录管理已拆到独立的「下载」页签。
 - **笔记按需显示**：默认每张收藏卡片只显示「＋ 写笔记」按钮；点击后该卡片才出现 `<textarea class="note">`（自动聚焦），失焦时若内容变化调用 `updateNote(id, text)` 保存并 toast「笔记已保存」；已有非空笔记的卡片始终显示输入框；「删除笔记」调用 `updateNote(id, '')` 清空并重新折叠回按钮。未创建笔记时不渲染输入框。
 - **收藏夹**：
   - 顶部 `.folder-bar`：tab 为「全部 / 未分类 / 各收藏夹」（实时显示篇数）；右侧输入框 +「＋ 新建收藏夹」调用 `createFolder({name})`。
@@ -227,7 +229,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
   - 弹层内输入名称「＋ 新建」调用 `createFolder` 并自动选中新收藏夹；点确认才调用 `saveFavorite({ paper, folderId })`（`track('save')`、`recordSeen` 也在确认时触发），成功后关闭弹层、标记已收藏并 toast `已收藏到「X」`/`已收藏（未分类）`；取消、点遮罩或按 Esc 不收藏。
   - 弹层打开期间发现页键盘快捷键停用；已收藏论文再次点击提示「已经在收藏里了」。
   - 已在收藏页的论文仍可用卡片操作行的 `.folder-select` 随时移动收藏夹。
-- **下载页（`DownloadsPage.tsx`）**：`App.tsx` 第五个页签「下载」（导航按钮在有活动任务时显示 `(N)`；`#downloads` 可直达）；仅页签可见时轮询 `getDownloads`（有活动任务 1s，空闲 3s）；展示已完成/排队/下载中/失败计数、保存目录（自定义/默认）、更改目录、恢复默认、打开下载目录、任务列表（进度条/百分比/字节、失败原因 + 重试）。右下角 `DownloadTray` 点击跳到该页签。收藏卡片仍保留单个「⇩ 下载 PDF」快捷动作，但不再显示下载队列/目录管理。
+- **下载页（`DownloadsPage.tsx`）**：`App.tsx` 第五个页签「下载」（导航徽标显示活动任务数；`#downloads` 可直达）；仅页签可见时轮询 `getDownloads`（有活动任务 1s，空闲 3s）。v2 页面包含 4 张状态统计卡片（下载中/排队中/已完成/失败，可点击按状态筛选，再次点击取消）、保存位置栏（自定义/默认 chip + 路径）、任务列表（状态标签、进度条/百分比/字节、完成路径、失败原因 + 重试）与筛选空态；「打开下载目录」在页头。`DownloadTray` 可折叠显示当前下载项与排队队列，在下载、研究助手与设置页签隐藏，导航徽标仍显示活动下载数。收藏卡片仍保留单个「下载 PDF」快捷动作。
 
 ### 常规 arXiv 更新分页
 
@@ -261,7 +263,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 
 ### 7.2 研究关系图
 
-- 受控概念词表 29 个（同义归并：LLM/大语言模型、RAG/retrieval-augmented、Retrieval、Evaluation、Benchmark、Diffusion、Multimodal、Transformer、RL、Alignment、Reasoning、CV、VLM、Federated、GNN、Code、Robotics、AI Safety、Hallucination、Fine-tuning、Prompting、Embedding、Medical、Speech、Efficiency、3D、Time Series、Quantum）；12 领域种子 `AREA_SEEDS`。
+- 受控概念词表 29 个（**英文正则 + 中文别名**同义归并：LLM/大语言模型/大模型、RAG/检索增强、Retrieval/检索、Evaluation/评估/评测、Benchmark/基准、Diffusion/扩散、Multimodal/多模态、Transformer/变换器、RL/强化学习、Alignment/对齐、Reasoning/推理、CV/计算机视觉、VLM/视觉语言、Federated/联邦学习、GNN/图神经网络、Code/代码生成、Robotics/机器人、AI Safety/安全对齐/越狱、Hallucination/幻觉、Fine-tuning/微调、Prompting/提示词、Embedding/嵌入向量、Medical/医学、Speech/语音、Efficiency/模型压缩/剪枝/量化、3D/三维/点云、Time Series/时间序列、Quantum/量子）；12 领域种子 `AREA_SEEDS`；`electron/lexical.js` 的 `tokenize` 对英文保持原分词，对无空格 CJK 文本生成相邻二字组（bigram），避免整句被当作单个超长词丢弃。
 - 论文→特征 `paperFeatures`：`c`=概念权重（标题命中×2、摘要×1、标签×1.5，归一化取 Top8）、`cats`、`primary`、`au`（前 2 作者）、`pub`，以及归一化词项向量 `terms`。
 - 特征库 `store.recommend.papers` ≤1500 篇；`ingestedIds` 保证同一篇只计入一次共现图。
 - 共现图：`df[label]`、`pairs[a|b]`、`total`；PMI = `max(0, ln(n_ab·N/(n_a·n_b))) × min(1, n_ab/2)`（低频共现收缩：只共现 1 次的噪声对权重减半）；二跳扩散 `cSpread[c]=Σ_{c'} PMI(c,c')·share(c')` 归一化，最终 Graph 原始分 = `Σ w·(share(c) + 0.3·cSpread(c))`，在候选集内 min-max 归一化。
@@ -270,7 +272,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 
 | 维度 | 权重 | 计算 |
 |---|---|---|
-| Rel 兴趣相关 | 0.65 | 有词项画像时为 `0.5·归一化BM25 + 0.3·词项余弦 + 0.15·分类亲和 + 0.05·作者亲和`，含屏蔽概念 ×0.3 |
+| Rel 兴趣相关 | 0.65 | 有词项画像且候选存在词面重叠（BM25 或词项余弦 > 0）时为 `0.5·归一化BM25 + 0.3·词项余弦 + 0.15·分类亲和 + 0.05·作者亲和`；无词面重叠（中文查询/跨语言）退回 `0.7·概念余弦 + 0.2·分类亲和 + 0.1·作者亲和`；含屏蔽概念 ×0.3 |
 | Graph 图相关 | 0.05 | 二跳扩散分（候选内归一化） |
 | Fresh 时效 | 0.10 | `exp(−ageDays/10)`，按 `published` |
 | Hot 热度 | 0.03 | 14 个热点词命中数 `/8` 封顶 |
@@ -302,7 +304,7 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 ### 7.6 展示形式
 
 - 「为你推荐」卡片流：顶部画像横幅（`推荐依据：概念 ｜ 偏好分类 ｜ 互动次数 · 探索位%`）或冷启动引导；卡片内理由条（普通主题/行为理由为蓝色，探索位为绿色 `探索发现`）；底部 `🙈 不感兴趣`。
-- 「探索」页结构：Trending Research（Top Domain / Trending Domain）/ Method Library / Task Library / All Domains（6 个 Research Area 分组任务）/ 会议 / 研究领域 / 研究者（前五者来自 SQLite 的 `catalog` 命名空间 快照，处于本地离线；选领域同时作为推荐种子，领域或任务 / 方法 / 会议进入对应本地无限流）。七个区块默认收起，点击标题展开、再点收起。
+- 「探索」页结构（v2）：顶部概览卡片 → 热门研究方向（默认展开）/ 方法库（默认展开）/ 任务库 / 全部领域（6 个 Research Area 分组任务）/ 学术会议 / 研究领域订阅 / 研究者订阅（目录来自 SQLite `catalog` 命名空间快照，本地离线；选领域同时作为推荐种子，领域或任务 / 方法 / 会议进入对应本地无限流）；方法库与任务库支持本地搜索与分批展示，其余区块默认收起、点击标题展开或收起。完整说明见 §6.2「PwC 目录快照与探索页实体化」。
 - 检索页/「收藏」页的事件埋点让所有页面行为都能反哺推荐。
 
 ## 8. 缓存设计（两级 + HTTP 语义）
@@ -435,9 +437,10 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 - 启动宽限离线脚本：宽限期内 stale 返回 `grace:true / refreshing:false` 且 loader 调用次数不变（0 网络）；宽限过期后再访问触发一次后台刷新；旧 `feed:v1:` 遗留条目被清理、`pool:v1:` 保留；`startupNoFetch=false` 时无宽限、立即可刷新。
 - 真实接口（见 §9.5 表）：池化切片/本地过滤/已读排除/后台预取/推荐理由/缓存命中/磁盘复用 全部验证。
 - 历史功能：PDF 流式进度（50%→56% 单调）、文件 `%PDF-` 校验与大小、收藏/笔记、下载目录自定义与持久化（默认、中文嵌套路径、非法目录拒绝、重置）。
-- 无头 Chrome 截图验证过基本卡片界面（`preview.png`，引入推荐/缓存改动之前的版本）。
-- 推荐机制优化（2026-12-26）：新增混合相似度、`dislike` 衰减、曝光疲劳与 `lastShown` 记录；`node --test tests/recommendation.test.mjs` 12 项通过（新增 3 项：混合相似度识别同概念不同措辞、久远 dislike 衰减、曝光疲劳降权与时间记录），全量 39 项通过。
-- 研究助手（2026-12）：`node --test tests/*.test.mjs` 共 39 项全部通过，覆盖多模型配置与密钥隔离、附件与引用论文、分组/任务管理、PDF 按页提取/分块/BM25 片段检索、全文片段引用校验与失败降级、结构化阅读笔记与多阶段分析及断点续跑；`tsc --noEmit`、`vite build` 通过；Electron 临时数据端到端验证了工作台交互、产出面板、片段引用跳转、笔记与分析渲染及滚动行为。
+- 推荐机制优化（2026-12-26）：新增混合相似度、`dislike` 衰减、曝光疲劳与 `lastShown` 记录；`tests/recommendation.test.mjs` 14 项通过（含混合相似度、久远 dislike 衰减、曝光疲劳、中文 CJK 二元组分词与中文概念/中文查询概念相关度）。
+- CSS 层叠合并（2026-12-31）：将 v1 基础、交互增强、研究工作台优化、frontdesign v2 四层样式按组件合并为单一定义（2138 → 1904 行），移除未使用选择器（`type-chip`、`venue-chip`、`top-stats`、`dl-summary` 等）与冗余声明，`!important` 由 18 处降至 6 处（仅 `prefers-reduced-motion`）；在隔离数据上用 Electron 逐页抓取 30 个场景（7 页签 × 浅/深主题 × 1400/1024/800/560 宽度，含研究报告、阅读弹窗与运行态）全部元素的计算样式与截图，与重构前基线逐项比对，除选中态圆角 6→8px 的统一外无可见差异，控制台 0 报错。
+- 全量审计修复（2026-12-31）：`tests/research.test.mjs` 28 项、`tests/recommendation.test.mjs` 14 项、`tests/feed-sync.test.mjs` 2 项，共 **44 项全部通过**；新增覆盖片段零命中返回空并回退摘要、标题词在 64 词项内不被截断、同页相邻重叠块去重、密集长文超过 400 块仍覆盖至末页；`tsc --noEmit`、`vite build`、Electron `--smoke`（沙箱 + CSP + 异步 safeStorage，无 console error）通过；隔离数据 Electron 逐页截图验证 7 个页签与深色主题无横向溢出；重新生成 `docs/preview.png` / `docs/preview-dark.png`（frontdesign v2）。
+- 研究助手（2026-12）：`node --test tests/*.test.mjs` 共 44 项全部通过，覆盖多模型配置与密钥隔离、附件与引用论文、分组/任务管理、PDF 按页提取/分块（最多 1200 块）/BM25 片段检索、全文片段引用校验与失败降级（含零命中回退）、结构化阅读笔记与多阶段分析及断点续跑；`tsc --noEmit`、`vite build` 通过；Electron 临时数据端到端验证了工作台交互、产出面板、片段引用跳转、笔记与分析渲染及滚动行为。
 
 **尚未验证 / 待补**
 

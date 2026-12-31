@@ -10,9 +10,9 @@ import ResearchPage from './pages/ResearchPage';
 import SettingsPage from './pages/SettingsPage';
 import DownloadTray from './components/DownloadTray';
 import Icon, { type IconName } from './components/Icon';
+import { readInitialTheme, type Theme } from './theme';
 
 type Tab = 'feed' | 'explore' | 'search' | 'library' | 'downloads' | 'research' | 'settings';
-type Theme = 'light' | 'dark';
 
 const NAV_ITEMS: { id: Tab; label: string; icon: IconName; separate?: boolean }[] = [
   { id: 'feed', label: '发现', icon: 'home' },
@@ -29,23 +29,9 @@ function initialTab(): Tab {
   return h === 'explore' || h === 'search' || h === 'library' || h === 'downloads' || h === 'research' || h === 'settings' ? h : 'feed';
 }
 
-// 主题：URL ?theme= 优先（调试/截图）→ 本地记忆 → 跟随系统
-function initialTheme(): Theme {
-  try {
-    const q = new URLSearchParams(window.location.search).get('theme');
-    if (q === 'dark' || q === 'light') return q;
-    const saved = window.localStorage.getItem('pt.theme');
-    if (saved === 'dark' || saved === 'light') return saved;
-    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
-  } catch {
-    /* ignore */
-  }
-  return 'light';
-}
-
 export default function App() {
   const [tab, setTabState] = useState<Tab>(initialTab);
-  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [theme, setTheme] = useState<Theme>(readInitialTheme);
   const setTab = useCallback((t: Tab) => {
     setTabState(t);
     try {
@@ -225,7 +211,8 @@ export default function App() {
         <SettingsPage active={tab === 'settings'} theme={theme} onThemeChange={setTheme} />
       </div>
 
-      <DownloadTray hidden={tab === 'downloads'} onOpen={() => setTab('downloads')} />
+      {/* 下载/研究助手/设置页有底部操作区或长表单，隐藏悬浮托盘避免遮挡；导航徽标仍显示活动下载数 */}
+      <DownloadTray hidden={tab === 'downloads' || tab === 'research' || tab === 'settings'} onOpen={() => setTab('downloads')} />
 
       <div className={`toast ${toast ? `show ${toast.kind === 'ok' ? '' : toast.kind}` : ''}`}>
         {toast && <span key={toast.id} className="toast-msg" role={toast.kind === 'err' ? 'alert' : 'status'} aria-live={toast.kind === 'err' ? 'assertive' : 'polite'}>{toast.msg}</span>}

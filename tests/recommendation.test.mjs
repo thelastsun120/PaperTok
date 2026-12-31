@@ -8,7 +8,8 @@ import { SqliteStorage, openStorage } from '../electron/storage.js';
 import { cosine, rocchioVector, textVector } from '../electron/lexical.js';
 import * as cache from '../electron/cache.js';
 import * as core from '../electron/core.js';
-import { initRecommend, trackEvent, buildProfile, rankForYou, featureSimilarity, paperFeatures } from '../electron/recommend.js';
+import { initRecommend, trackEvent, buildProfile, rankForYou, featureSimilarity, paperFeatures, extractConcepts } from '../electron/recommend.js';
+import { tokenize } from '../electron/lexical.js';
 
 const cleanups = new Map();
 
@@ -263,4 +264,31 @@ test('曝光疲劳：刚展示过的论文下一批被降权，且记录最近�
   const second = rankForYou(candidates, 4, buildProfile()).items.map((x) => x.arxiv_id);
   assert.equal(second.length, 2);
   assert.ok(second.every((id) => !first.includes(id)), `second batch should prefer unexposed papers, got ${second.join(',')}`);
+});
+
+test('中文分词使用 CJK 二元组，中文概念别名可被识别', () => {
+  const tokens = tokenize('多模态大模型视频理解的最新进展');
+  assert.ok(tokens.includes('多模') && tokens.includes('模态') && tokens.includes('模型') && tokens.includes('理解'));
+  assert.ok(tokens.every((token) => token.length >= 2));
+  const concepts = extractConcepts({ title: '多模态大模型在视频理解中的推理与幻觉评估' });
+  const labels = concepts.map(([label]) => label);
+  assert.ok(labels.includes('Multimodal'));
+  assert.ok(labels.includes('LLM'));
+  assert.ok(labels.includes('Reasoning'));
+  assert.ok(labels.includes('Hallucination'));
+  assert.ok(labels.includes('Evaluation'));
+});
+
+test('中文检索兴趣在无词面重叠时按概念相关度排序', () => {
+  const store = { favorites: {}, history: [], downloads: {}, recommend: {} };
+  initRecommend({ getStore: () => store, save: () => {}, recall: () => [] });
+  trackEvent({ type: 'search', query: '多模态大模型视频理解' });
+  const published = new Date().toISOString();
+  const candidates = [
+    { arxiv_id: 'mm1', title: 'Multimodal large language models for video understanding', abstract: 'We study multimodal video reasoning.', categories: ['cs.CV'], primary_category: 'cs.CV', authors: ['Author A'], tags: [], published },
+    { arxiv_id: 'rb1', title: 'Robotic navigation control in unknown environments', abstract: 'We control robots with classic planners.', categories: ['cs.RO'], primary_category: 'cs.RO', authors: ['Author B'], tags: [], published },
+  ];
+  const result = rankForYou(candidates, 4, buildProfile());
+  assert.equal(result.items[0].arxiv_id, 'mm1');
+  assert.ok(result.items[0].reasons.some((reason) => reason.includes('主题')));
 });

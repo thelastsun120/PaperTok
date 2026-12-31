@@ -63,25 +63,54 @@ function saveDesktopPreferences(next) {
   }
 }
 
-function saveResearchModelKey(key, profileId) {
+async function keyEncryptionUnavailable() {
+  try {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) return true;
+    if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+async function ensureKeyEncryption(apiKey) {
+  if (!apiKey || !String(apiKey).trim()) return;
+  if (await keyEncryptionUnavailable()) throw new Error('系统凭据加密不可用，当前无法安全保存 API Key');
+}
+
+// 批量应用本轮密钥写入/删除：非空密钥使用 safeStorage 异步加密后写入桌面配置；
+// 旧版单一密钥（encryptedApiKey）迁移到按配置存储的 encryptedApiKeys.default，避免清除后复活。
+async function applyKeyWrites(writes = []) {
+  if (!writes.length) return;
+  if (writes.some((item) => !!item.key) && await keyEncryptionUnavailable()) {
+    throw new Error('系统凭据加密不可用，当前无法安全保存 API Key');
+  }
   const next = { ...desktopPreferences };
   const keys = next.encryptedApiKeys && typeof next.encryptedApiKeys === 'object' ? { ...next.encryptedApiKeys } : {};
-  // 旧版单一密钥迁移到按配置存储：保留为旧默认配置（id=default）的密钥，并移除旧字段，避免清除后复活
   if (next.encryptedApiKey) {
     if (!keys.default) keys.default = next.encryptedApiKey;
     delete next.encryptedApiKey;
   }
-  const id = String(profileId || 'default');
-  if (!key) {
-    delete keys[id];
-  } else {
-    if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
-      throw new Error('系统凭据加密不可用，当前无法安全保存 API Key');
+  for (const { key, profileId } of writes) {
+    const id = String(profileId || 'default');
+    if (!key) {
+      delete keys[id];
+      continue;
     }
-    keys[id] = safeStorage.encryptString(key).toString('base64');
+    const encrypted = await safeStorage.encryptStringAsync(key);
+    keys[id] = Buffer.from(encrypted).toString('base64');
   }
   next.encryptedApiKeys = keys;
   saveDesktopPreferences(next);
+}
+
+// 同步的 core 业务调用通过 capture 回调收集密钥变更，调用结束后统一异步加密落盘
+async function runWithKeyWrites(operation, apiKeyHint) {
+  await ensureKeyEncryption(apiKeyHint);
+  const writes = [];
+  const result = operation((key, profileId) => writes.push({ key: key || '', profileId }));
+  await applyKeyWrites(writes);
+  return result;
 }
 
 function createWindow() {
@@ -99,7 +128,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -126,26 +155,37 @@ app.whenReady().then(async () => {
   desktopPreferences = readDesktopPreferences();
   const dataDir = process.env.PAPERTOK_DATA || desktopPreferences.dataDir || path.join(process.cwd(), 'data');
   await core.init(dataDir);
-  if (safeStorage.isEncryptionAvailable()) {
+  if (await safeStorage.isAsyncEncryptionAvailable()) {
     const decryptedKeys = {};
+    const reencrypt = [];
+    let legacyKey = '';
     if (desktopPreferences.encryptedApiKeys && typeof desktopPreferences.encryptedApiKeys === 'object') {
       for (const [profileId, encrypted] of Object.entries(desktopPreferences.encryptedApiKeys)) {
-        try { decryptedKeys[profileId] = safeStorage.decryptString(Buffer.from(String(encrypted || ''), 'base64')); }
-        catch (error) { console.error('[settings] unable to decrypt research API key', error.message); }
+        try {
+          const decrypted = await safeStorage.decryptStringAsync(Buffer.from(String(encrypted || ''), 'base64'));
+          decryptedKeys[profileId] = decrypted.result;
+          if (decrypted.shouldReEncrypt) reencrypt.push({ key: decrypted.result, profileId });
+        } catch (error) { console.error('[settings] unable to decrypt research API key', error.message); }
       }
     }
-    let legacyKey = '';
     if (desktopPreferences.encryptedApiKey) {
-      try { legacyKey = safeStorage.decryptString(Buffer.from(desktopPreferences.encryptedApiKey, 'base64')); }
-      catch (error) { console.error('[settings] unable to decrypt legacy research API key', error.message); }
+      try {
+        const decrypted = await safeStorage.decryptStringAsync(Buffer.from(String(desktopPreferences.encryptedApiKey), 'base64'));
+        legacyKey = decrypted.result;
+        if (decrypted.shouldReEncrypt) reencrypt.push({ key: legacyKey, profileId: 'default' });
+      } catch (error) { console.error('[settings] unable to decrypt legacy research API key', error.message); }
     }
     if (Object.keys(decryptedKeys).length || legacyKey) core.setResearchApiKeys(decryptedKeys, legacyKey);
+    if (reencrypt.length) {
+      try { await applyKeyWrites(reencrypt); }
+      catch (error) { console.error('[settings] unable to re-encrypt research API keys', error.message); }
+    }
   }
   ipcMain.handle('core', (_event, method, args) => core.dispatch(method, args));
-  ipcMain.handle('save-research-api-key', (_event, value) => core.setResearchApiKey(value, saveResearchModelKey));
-  ipcMain.handle('save-research-config', (_event, value) => core.setResearchSettings(value || {}, saveResearchModelKey));
-  ipcMain.handle('save-research-model', (_event, value) => core.saveResearchModel(value || {}, saveResearchModelKey));
-  ipcMain.handle('remove-research-model', (_event, id) => core.removeResearchModel(id, saveResearchModelKey));
+  ipcMain.handle('save-research-api-key', (_event, value) => runWithKeyWrites((capture) => core.setResearchApiKey(value, capture), value));
+  ipcMain.handle('save-research-config', (_event, value) => runWithKeyWrites((capture) => core.setResearchSettings(value || {}, capture), value?.apiKey));
+  ipcMain.handle('save-research-model', (_event, value) => runWithKeyWrites((capture) => core.saveResearchModel(value || {}, capture), value?.apiKey));
+  ipcMain.handle('remove-research-model', (_event, id) => runWithKeyWrites((capture) => core.removeResearchModel(id, capture)));
   ipcMain.handle('pick-research-files', async () => {
     const res = await dialog.showOpenDialog(win || undefined, {
       title: '选择要引用的文件',
@@ -220,7 +260,7 @@ app.whenReady().then(async () => {
     win = new BrowserWindow({
       show: false,
       width: 1280, height: 880,
-      webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: false },
+      webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     win.webContents.on('console-message', ({ level, message }) => { if (level === 'error') errors.push(message); });
     win.webContents.on('did-fail-load', (_e, code, desc) => { errors.push(`load_fail ${code} ${desc}`); });
