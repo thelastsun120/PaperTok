@@ -67,7 +67,6 @@ export default function DownloadsPage({ toast, active = true }: Props) {
         <div>
           <div className="page-eyebrow">PDF 离线下载队列</div>
           <h1>下载管理</h1>
-          <p>后台顺序下载 PDF 并保存到本地目录，已完成文件可随时离线阅读。</p>
         </div>
         <button className="btn small" onClick={openDir}>
           <Icon name="folderOpen" />打开下载目录

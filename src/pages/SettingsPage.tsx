@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { call, errMsg, pickDirectory, researchApi } from '../api';
-import type { Downloads, ResearchModelList, ResearchModelProfile, ResearchSettings } from '../types';
+import type { Downloads, EmbeddingConfigView, EmbeddingStatus, ResearchModelList, ResearchModelProfile, ResearchSettings } from '../types';
 import Icon, { type IconName } from '../components/Icon';
 
 const SECTION_ITEMS: { id: Section; label: string; icon: IconName }[] = [
@@ -30,6 +30,8 @@ export default function SettingsPage({ active, theme, onThemeChange }: {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [embedding, setEmbedding] = useState<EmbeddingStatus | null>(null);
+  const [embeddingBusy, setEmbeddingBusy] = useState(false);
   const formCardRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
@@ -42,6 +44,22 @@ export default function SettingsPage({ active, theme, onThemeChange }: {
   useEffect(() => {
     if (active) void load().catch((e) => setError(errMsg(e)));
   }, [active, load]);
+
+  // 语义检索状态轮询：仅模型服务页可见时进行（下载/建索引进度实时刷新）
+  useEffect(() => {
+    if (!active || section !== 'model') return undefined;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const next = await researchApi.embeddingStatus();
+        if (!alive) return;
+        setEmbedding(next);
+      } catch { /* 轮询失败忽略 */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => { void tick(); }, 1200);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [active, section]);
 
   function resetForm() {
     setEditingId(null);
@@ -128,6 +146,46 @@ export default function SettingsPage({ active, theme, onThemeChange }: {
     finally { setBusy(false); }
   }
 
+  async function applyEmbeddingConfig(patch: Partial<EmbeddingConfigView>) {
+    const previous = embedding?.config;
+    setEmbeddingBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const saved = await researchApi.configureEmbedding(patch);
+      let status = await researchApi.embeddingStatus();
+      let note = '语义检索设置已保存';
+      if (saved.mode === 'local') {
+        const modelSwitched = previous?.model && previous.model !== saved.model;
+        if (!status.modelCached) {
+          setEmbedding(status);
+          status = await researchApi.downloadEmbeddingModel();
+          note = modelSwitched ? '已切换嵌入模型，模型就绪后会在后台自动重建索引' : '模型已就绪，正在后台建立向量索引';
+        } else if (modelSwitched) {
+          note = '已切换嵌入模型，正在后台自动重建向量索引';
+        } else {
+          note = '本地语义检索已开启，后台会补齐未建索引的论文';
+        }
+      } else {
+        note = '语义检索已关闭，仅使用 BM25 关键词检索';
+      }
+      setEmbedding(status);
+      setMessage(note);
+    } catch (e) { setError(errMsg(e)); }
+    finally { setEmbeddingBusy(false); }
+  }
+
+  async function downloadEmbeddingModel() {
+    setEmbeddingBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      setEmbedding(await researchApi.downloadEmbeddingModel());
+      setMessage('模型已就绪，正在后台建立向量索引');
+    } catch (e) { setError(errMsg(e)); }
+    finally { setEmbeddingBusy(false); }
+  }
+
   async function changeDirectory() {
     setBusy(true);
     setError('');
@@ -135,7 +193,7 @@ export default function SettingsPage({ active, theme, onThemeChange }: {
     try {
       const selected = await researchApi.pickDataDirectory();
       if (!selected || selected === settings?.dataDir) return;
-      if (!window.confirm(`PaperTok 会复制数据并切换到所选位置，原目录会保留。\n\n${selected}\n\n目标目录必须为空。`)) return;
+      if (!window.confirm(`Ariadne 会复制数据并切换到所选位置，原目录会保留。\n\n${selected}\n\n目标目录必须为空。`)) return;
       const next = await researchApi.setDataDirectory(selected);
       setSettings((current) => current ? { ...current, dataDir: next.dataDir } : current);
       setDownloads(await call<Downloads>('getDownloads'));
@@ -181,7 +239,7 @@ export default function SettingsPage({ active, theme, onThemeChange }: {
         </aside>
         <section className="settings-content">
           {section === 'general' && <>
-            <div className="settings-section-title"><h2>常规</h2><p>PaperTok 是本地优先的论文发现、收藏与研究工作台。</p></div>
+            <div className="settings-section-title"><h2>常规</h2><p>Ariadne 是本地优先的论文发现、收藏与研究工作台。</p></div>
             <dl className="settings-about">
               <div><dt>本地数据引擎</dt><dd>SQLite / FTS5 全文索引</dd></div>
               <div><dt>论文数据源</dt><dd>arXiv · Papers with Code 目录与增强信息</dd></div>
@@ -216,6 +274,65 @@ export default function SettingsPage({ active, theme, onThemeChange }: {
           </>}
           {section === 'model' && <>
             <div className="settings-section-title"><h2>模型服务</h2><p>管理多套兼容 OpenAI Chat Completions 的模型配置，在研究助手输入框随时切换当前模型。</p></div>
+            <div className="settings-subcard embedding-card">
+              <div className="embedding-head">
+                <div>
+                  <h3>语义检索（本地向量 + BM25 混合）</h3>
+                  <p className="settings-help">给本地库摘要与已解析 PDF 全文建立向量索引；研究助手取片段时并行召回，RRF 融合并重排，不可用时自动退回纯 BM25。</p>
+                </div>
+                <span className={`key-state${embedding?.available ? ' configured' : ''}`}><i />{!embedding ? '读取中…' : embedding.config.mode === 'off' ? '未开启' : embedding.available ? '运行中' : '待就绪'}</span>
+              </div>
+              {embedding && <>
+                <div className="embedding-controls">
+                  <label className="embedding-field"><span>检索模式</span>
+                    <select
+                      value={embedding.config.mode === 'local' ? `local:${embedding.config.model}` : 'off'}
+                      disabled={embeddingBusy || embedding.downloading.active}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        if (value === 'off') void applyEmbeddingConfig({ mode: 'off' });
+                        else void applyEmbeddingConfig({ mode: 'local', model: value.replace(/^local:/, '') });
+                      }}
+                    >
+                      <option value="off">关闭（仅 BM25 关键词）</option>
+                      {embedding.models.map((item) => <option key={item.id} value={`local:${item.id}`}>本地 · {item.label} · 约 {item.sizeMB} MB</option>)}
+                    </select>
+                  </label>
+                </div>
+                {embedding.config.mode === 'local' && (
+                  <p className="settings-help">{embedding.models.find((item) => item.id === embedding.config.model)?.note}。模型下载后保存在数据目录，之后离线可用；更换模型会自动清除旧模型向量并在后台重建索引。</p>
+                )}
+                {embedding.downloading.active && (
+                  <div className="embedding-progress" role="status">
+                    <div className="embedding-progress-head"><span>{embedding.downloading.file || '准备模型…'}</span><b>{embedding.downloading.percent}%</b></div>
+                    <div className="embedding-bar"><i style={{ width: `${Math.max(2, Math.min(100, embedding.downloading.percent || 0))}%` }} /></div>
+                  </div>
+                )}
+                <div className="embedding-stats">
+                  <span>向量库 <b>{embedding.vectorStore.kind === 'sqlite-vec' ? 'SQLite 向量索引' : 'SQLite 精确扫描'}</b></span>
+                  <span>论文摘要 <b>{embedding.counts.papers} / {embedding.counts.libraryPapers}</b></span>
+                  <span>全文片段 <b>{embedding.counts.chunks} 块</b></span>
+                </div>
+                {(embedding.index.running || embedding.index.queued > 0) && (() => {
+                  const total = Math.max(1, embedding.index.processed + embedding.index.failed + embedding.index.queued);
+                  const percent = Math.round((embedding.index.processed / total) * 100);
+                  return (
+                    <div className="embedding-progress" role="status">
+                      <div className="embedding-progress-head"><span>后台建索引：已完成 {embedding.index.processed} 项，剩余 {embedding.index.queued} 项</span><b>{percent}%</b></div>
+                      <div className="embedding-bar"><i style={{ width: `${Math.max(2, percent)}%` }} /></div>
+                    </div>
+                  );
+                })()}
+                {embedding.error && <p className="settings-help err-text">最近错误：{embedding.error}</p>}
+                {embedding.index.lastError && <p className="settings-help err-text">索引错误：{embedding.index.lastError}</p>}
+                {embedding.vectorStore.error && <p className="settings-help">向量扩展未启用（已退回精确扫描）：{embedding.vectorStore.error}</p>}
+                {embedding.config.mode === 'local' && !embedding.modelCached && (
+                  <div className="embedding-actions">
+                    <button type="button" className="btn small primary" disabled={embeddingBusy || embedding.downloading.active} onClick={() => void downloadEmbeddingModel()}><Icon name="download" />下载模型</button>
+                  </div>
+                )}
+              </>}
+            </div>
             <div className="settings-model-list">
               {models.profiles.map((profile) => <div key={profile.id} className={`settings-model-item${profile.id === models.activeId ? ' active' : ''}`}>
                 <div className="settings-model-info">
@@ -257,7 +374,7 @@ export default function SettingsPage({ active, theme, onThemeChange }: {
             <div className="settings-location-card">
               <div className="settings-location-head"><span><Icon name="database" />数据目录</span>{settings?.dataDirLocked && <em className="chip">环境变量锁定</em>}</div>
               <code title={settings?.dataDir}>{settings?.dataDir || '读取中…'}</code>
-              <p className="settings-help">{settings?.dataDirLocked ? '当前数据目录由 PAPERTOK_DATA 环境变量固定。' : researchApi.desktop ? '选择空目录以复制数据并切换，原目录会保留。' : '浏览器预览的数据目录由启动参数 PAPERTOK_DATA 或当前工作目录决定。'}</p>
+              <p className="settings-help">{settings?.dataDirLocked ? '当前数据目录由 ARIADNE_DATA 环境变量固定。' : researchApi.desktop ? '选择空目录以复制数据并切换，原目录会保留。' : '浏览器预览的数据目录由启动参数 ARIADNE_DATA（兼容旧 PAPERTOK_DATA）或当前工作目录决定。'}</p>
               <button className="btn small" disabled={busy || !settings || settings.dataDirLocked || !researchApi.desktop} onClick={() => void changeDirectory()}><Icon name="folderOpen" />更改数据目录</button>
             </div>
             <div className="settings-location-card">

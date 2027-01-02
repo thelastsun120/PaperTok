@@ -30,7 +30,7 @@ test('固定历史窗口续页，刷新最新论文，换页大小仍从已读�
 });
 
 test('正常更新入口分页增长、重启续拉、失败保留游标和已存论文', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-sync-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-sync-'));
   const storage = openStorage(dir);
   storage.writeStore({ settings: { pwcEnabled: false } });
   storage.writeCatalog({ v: 2, syncedAt: Date.now(), methods: [], tasks: [], taskAreas: [], conferences: [] });

@@ -1,20 +1,21 @@
-# PaperTok 技术文档
+# Ariadne 技术文档
 
-> 本文档记录 PaperTok（arXiv 论文速览桌面应用）的架构、数据模型、接口、核心机制（推荐 / 缓存 / 池化预取 / 下载 / 研究助手）的设计与实现细节、测试结论与后续路线。使用方式见同级 `README.md`。
+> 本文档记录 Ariadne（arXiv 论文速览桌面应用）的架构、数据模型、接口、核心机制（推荐 / 缓存 / 池化预取 / 下载 / 研究助手）的设计与实现细节、测试结论与后续路线。使用方式见同级 `README.md`。
 
 ## 1. 技术栈与选型
 
 | 层 | 技术 | 选型说明 |
 |---|---|---|
 | 桌面壳 | Electron 45（主进程 Node + preload + contextIsolation） | 对齐 Codex 桌面端技术栈；零原生模块编译 |
-| 主进程服务层 | `electron/core.js`（ESM，Node 标准库 + `fast-xml-parser` + `undici` + `unpdf`） | 所有网络/存储/下载/推荐/缓存都在主进程，渲染进程不接触 Node |
-| 界面 | React 19 + TypeScript + Vite 8（`src/`），单页七页签（发现 / 探索 / 检索 / 收藏 / 下载 / 研究助手 / 设置） | 类型化 IPC 调用层 `src/api.ts` |
+| 主进程服务层 | `electron/core.js`（ESM，Node 标准库 + `fast-xml-parser` + `undici` + `unpdf`；可选语义检索使用 `@huggingface/transformers` + `onnxruntime-node` + `sqlite-vec`；知识 Agent 使用 `@langchain/langgraph` + `@langchain/langgraph-checkpoint` + `zod`） | 所有网络/存储/下载/推荐/缓存/向量/Agent 都在主进程，渲染进程不接触 Node |
+| 界面 | React 19 + TypeScript + Vite 8（`src/`），单页八页签（发现 / 探索 / 检索 / 收藏 / 下载 / 知识 Agent / 研究助手 / 设置） | 类型化 IPC 调用层 `src/api.ts` |
 | 研究助手 | `electron/research.js` + `fulltext.js` + `attach.js`（阶段状态机、PDF 解析、附件读取） | 自动检索、语义筛选、全文片段证据、结构化阅读笔记、多阶段分析与模型配置；详见 `docs/RESEARCH_AGENT.md` |
-| 存储 | 内置 `node:sqlite`、FTS5、WAL、事务 | 用户记录、行为事件、论文全文索引、目录快照与研究任务/报告持久化 |
+| 知识 Agent | `electron/agent/*`（`@langchain/langgraph` 1.8 StateGraph + Zod、`@langchain/langgraph-checkpoint` 1.2 的 `JsonPlusSerializer` / `WRITES_IDX_MAP`、自研 `NodeSqliteSaver` 适配 `node:sqlite`） | 开放式路由（知识问答 / 文档分析 / 文献调研）+ 两层嵌套子图 + `interrupt` 人工审批 + SQLite Checkpointer + 长期记忆 + SHA-256 哈希链执行追踪/审计；详见 `docs/AGENT.md` |
+| 存储 | 内置 `node:sqlite`、FTS5、WAL、事务 | 用户记录、行为事件、论文全文索引、目录快照与研究任务/报告持久化；知识 Agent 的 `agent_threads / agent_runs / agent_spans / agent_memories` 与 `lg_checkpoints / lg_writes` |
 | 预览/调试 | `server.js` 提供静态 `dist/` + `POST /api/core` | 与 Electron 共用 `core.dispatch`；无桌面壳时可跑同一套前端 |
 | 网络 | `export.arxiv.org` 官方 API（Atom XML）、`arxiv.org/pdf` 下载；`paperswithcode.co/api/v1` 第二抓取渠道与目录同步；代理环境变量存在时用 `undici` 自带 fetch + ProxyAgent | 见 §5 |
 
-数据目录：首次启动默认使用 `process.cwd()/data`。Electron 桌面偏好可保存用户选择的目录，`PAPERTOK_DATA` 环境变量优先并锁定目录；浏览器预览版默认仍使用 `process.cwd()/data`，也支持环境变量覆盖。
+数据目录：首次启动默认使用 `process.cwd()/data`。Electron 桌面偏好可保存用户选择的目录，`ARIADNE_DATA` 环境变量优先并锁定目录；浏览器预览版默认仍使用 `process.cwd()/data`，也支持环境变量覆盖。
 
 ```
 arxiv_desktop/
@@ -38,15 +39,15 @@ arxiv_desktop/
 ├─ docs/             # TECHNICAL.md / RESEARCH_AGENT.md
 ├─ server.js         # 本地预览服务器（静态 dist + /api/core）
 ├─ dist/             # Vite 构建产物
-└─ data/             # 运行时数据（papertok.sqlite、pdfs/、fulltext/）
+└─ data/             # 运行时数据（ariadne.sqlite、pdfs/、fulltext/）
 ```
 
 ### 1.1 视觉设计（frontend-design：浅色 / 深色双主题）
 
-- **概念**：「文献卡片盒 / Risograph 索引卡」——冷灰绿纸面 + 墨色文字 + 墨蓝主色 + 朱柿/苔绿少量强调；标题用衬线（Source Serif 4 / Noto Serif SC → Songti SC → Georgia → 微软雅黑回退），界面与长文用系统无衬线（Segoe UI Variable / Segoe UI → PingFang SC → 微软雅黑 → Noto Sans SC），正文基准 **14px / 1.65**（frontdesign v2 统一），研究助手报告 15px / 1.88，最小元信息字号 11–12px。**圆角体系 `--r-sm/md/lg: 6 / 9 / 12px`**，卡片保留墨蓝硬投影、弹窗/抽屉使用轻量背景模糊；纸张底色叠加极淡钴蓝/朱柿角落晕染。品牌标记为双色书签条（钴蓝 + 底部朱柿），品牌文字改为「PaperTok · 本地论文工作台」，作为返回发现页的按钮。
-- **frontdesign v2 页面规范**：顶栏 `--topbar-h: 56px`（与 Electron `titleBarOverlay` 高度一致），图标导航 + 收藏/下载数字徽标；各页统一 `.page-header` 标题区（eyebrow / 衬线大标题 / 说明）与 `page-eyebrow`。探索页新增目录概览卡片与中文区块标题（热门研究方向默认展开、方法库默认展开，其余收起），方法/任务支持本地搜索与分页展开；检索页为查询输入行 + 筛选网格 + 示例检索 chip；收藏页新增标题/作者/关键词/笔记本地筛选；下载页为 4 状态统计卡片（可点击筛选）+ 位置栏；设置页为分组侧栏 + 模型/数据卡片。`DownloadTray` 可折叠，并在下载/研究助手/设置页签隐藏，避免遮挡底部操作区；`FeedPage` 列表/详细视图均带位置或进度提示。旧版样式与 v2 覆盖层已按组件合并为单一定义：`styles.css` 按「设计令牌 → 基础/重置 → 关键帧 → 顶栏 → 页面骨架 → 通用控件 → 各页面（发现/探索/检索/收藏/下载/研究助手/设置）→ 弹层 → 响应式」组织，同一选择器不再出现「前半段旧规则 + 后半段覆盖」的双层写法；全局 `!important` 仅保留在 `prefers-reduced-motion` 块中，选中态圆角统一为 8px（原 hover/active 偶发 6px），响应式断点按 1260 / 1180 / 1024 / 900 / 820 / 760 / 680 / 560 / 360 由宽到窄集中定义。
+- **概念**：「文献卡片盒 / Risograph 索引卡」——冷灰绿纸面 + 墨色文字 + 墨蓝主色 + 朱柿/苔绿少量强调；标题用衬线（Source Serif 4 / Noto Serif SC → Songti SC → Georgia → 微软雅黑回退），界面与长文用系统无衬线（Segoe UI Variable / Segoe UI → PingFang SC → 微软雅黑 → Noto Sans SC），正文基准 **14px / 1.65**（frontdesign v2 统一），研究助手报告 15px / 1.88，最小元信息字号 11–12px。**圆角体系 `--r-sm/md/lg: 6 / 9 / 12px`**，卡片保留墨蓝硬投影、弹窗/抽屉使用轻量背景模糊；纸张底色叠加极淡钴蓝/朱柿角落晕染。品牌标记为双色书签条（钴蓝 + 底部朱柿），品牌文字改为「Ariadne · 本地论文工作台」，作为返回发现页的按钮。
+- **frontdesign v2 页面规范**：顶栏 `--topbar-h: 56px`（与 Electron `titleBarOverlay` 高度一致），图标导航 + 收藏/下载数字徽标；各页统一 `.page-header` 标题区（`page-eyebrow` + 衬线大标题；2026-12-31 起移除标题下的说明小字与 `.page-header p` / `.explore-hero p` 规则，头部更紧凑）。探索页新增目录概览卡片与中文区块标题（热门研究方向默认展开、方法库默认展开，其余收起），方法/任务支持本地搜索与分页展开；检索页为查询输入行 + 筛选网格 + 示例检索 chip；收藏页新增标题/作者/关键词/笔记本地筛选；下载页为 4 状态统计卡片（可点击筛选）+ 位置栏；设置页为分组侧栏 + 模型/数据卡片。`DownloadTray` 可折叠，并在下载/研究助手/设置页签隐藏，避免遮挡底部操作区；`FeedPage` 列表/详细视图均带位置或进度提示。旧版样式与 v2 覆盖层已按组件合并为单一定义：`styles.css` 按「设计令牌 → 基础/重置 → 关键帧 → 顶栏 → 页面骨架 → 通用控件 → 各页面（发现/探索/检索/收藏/下载/研究助手/设置）→ 弹层 → 响应式」组织，同一选择器不再出现「前半段旧规则 + 后半段覆盖」的双层写法；全局 `!important` 仅保留在 `prefers-reduced-motion` 块中，选中态圆角统一为 8px（原 hover/active 偶发 6px），响应式断点按 1260 / 1180 / 1024 / 900 / 820 / 760 / 680 / 560 / 360 由宽到窄集中定义。
 - **信息层次与留白（v0.6 精修）**：页面左右 28px / 顶部 28px 留白；工具栏（`.feed-opts`、`.dl-summary`）收敛为 `1px solid var(--rule-soft)` 的浅底横条，替代多条通栏横线；`.meta-grid.compact`（发现详情 / 检索结果 / 收藏卡片共用）改为无边框浅色条；`.tldr` 改为 `rule` 细边 + 软底色，标签去描边改三色 wash 色块；`.paper-card` 内边距 26/32px，操作行以 `rule-soft` 细线与上方分隔，`不感兴趣` 退到右侧弱化；空态 / 骨架改为 `rule` 虚线浅底。
-- **组件节奏统一**：控件高度基准化——小按钮 28px、普通按钮 32px、工具栏 select 28px、检索栏 select/按钮 34px、收藏夹输入 30px、收藏卡片下拉 28px；禁用主按钮改为浅灰底 + 弱文字（不再出现半透明蓝块）；交互 hover 统一为描边变墨色 + 轻投影，仅主操作保留品牌硬投影。
+- **组件节奏统一**：控件高度基准化——小按钮 28px、普通按钮 32px、工具栏 select 28px、检索栏 select/按钮 34px、收藏夹输入 32px（收藏夹标签内重命名输入 31px）、收藏卡片下拉 28px；禁用主按钮改为浅灰底 + 弱文字（不再出现半透明蓝块）；交互 hover 统一为描边变墨色 + 轻投影，仅主操作保留品牌硬投影。
 - **探索页**：`Top Domain / Trending Domain` 子标题改为墨色小标题 + 钴蓝/朱柿方块标记（不再全大写蓝色）；历史 `近30天 N` 橙色药丸改为朱柿纯文字，论文数改为中性纯文字；`Method Library / Task Library` 卡片重构为「标题（衬线无）/ 简介 2 行 / 底部数据行」，趋势分、论文数、年份放到底部弱化展示，减少每张卡片右上角的重复色块；会议年份改为中性数字；领域 / 研究者 / 顶会 chips 统一 `rule` 描边 + hover 墨色填充，去除逐 chip 的位移硬投影。
 - **浅色主题**（`:root`）：`--paper #ECEEE5` / `--sheet #FBFAF4` / `--ink #17202A` / `--cobalt #2B45D4` / `--persimmon #E4552F` / `--moss #1B7A58`；硬投影墨蓝。
 - **深色主题**（`:root[data-theme="dark"]`）：夜读卡片盒——`--paper #0F151B` / `--sheet #172029` / `--ink #ECE8DD`（暖纸白）/ `--cobalt #6C86FF` / `--persimmon #FF7B58` / `--moss #42C093`；高亮色上文字改用 `--on-accent #0E1524` 保证对比；卡片硬投影改为 `#3B4FB8`；下载托盘在深色下反转为浅色便签（tray 独立 token）。所有颜色通过 CSS 变量，`data-theme` 切换无重渲染。
@@ -62,7 +63,7 @@ arxiv_desktop/
 渲染进程 React ──(call)──▶ preload contextBridge.invoke ──(ipcRenderer.invoke('core'))──▶ 主进程 ipcMain.handle
                                                                                          └─▶ core.dispatch(method, args) ─▶ HANDLERS[method]
 预览模式：浏览器 React ──(fetch)──▶ server.js POST /api/core ─▶ core.dispatch（同一份服务层）
-core 出口：export.arxiv.org API（串行 3s + 双车道） / data/papertok.sqlite / data/pdfs/（或自定义目录）
+core 出口：export.arxiv.org API（串行 3s + 双车道） / data/ariadne.sqlite / data/pdfs/（或自定义目录）
 ```
 
 **启动时序（Electron）**
@@ -86,7 +87,9 @@ core 出口：export.arxiv.org API（串行 3s + 双车道） / data/papertok.sq
 
 ### 3.1 用户数据与行为事件
 
-默认目录为 `process.cwd()/data`，`PAPERTOK_DATA` 可覆盖整个目录。`storage.js` 使用 `records(namespace,key,payload)` 分记录保存用户状态与目录，`papers` 保存论文正文，FTS5 外部内容索引由触发器同步，`behavior_events` 按唯一事件 ID 追加去重。首次迁移在事务内导入所选目录的旧 JSON，保留原文件，损坏文件会明确报错。行为事件完整归档，当前画像仅加载最近 500 条。
+默认目录为 `process.cwd()/data`，`ARIADNE_DATA` 可覆盖整个目录。`storage.js` 使用 `records(namespace,key,payload)` 分记录保存用户状态与目录，`papers` 保存论文正文，FTS5 外部内容索引由触发器同步，`behavior_events` 按唯一事件 ID 追加去重，`embeddings` 保存语义检索向量（见 §3.6）。数据库连接使用 `allowExtension: true` 以加载 `sqlite-vec`。首次迁移在事务内导入所选目录的旧 JSON，保留原文件，损坏文件会明确报错。行为事件完整归档，当前画像仅加载最近 500 条。
+
+**更名兼容（PaperTok → Ariadne，2027-01-02）**：统一品牌、包名（`ariadne`）、`appId`（`com.ariadne.app`）、窗口标题、UA（`Ariadne/0.1`）、预加载桥（`window.ariadne`）、审计导出（`ariadne.agent.audit/v1`、`ariadne-agent-audit-*.json`）、导出文件名（`ariadne-*.bib/.txt/.csv`）与环境变量 `ARIADNE_DATA`。用户数据无损：`resolveDatabaseFile` 在新库不存在而旧 `papertok.sqlite` 存在时把旧库及其 `-wal`/`-shm` 复制为 `ariadne.sqlite`（旧文件保留作备份）；桌面配置改为 `ariadne-desktop.json`，首次启动会从旧 `arxiv-desktop` / `PaperTok · arXiv 论文速览` 目录复制旧 `papertok-desktop.json`；旧 `PAPERTOK_DATA` 环境变量与旧主题键 `pt.theme` 仍作为回退读取。
 
 下表描述服务层内存对象。
 
@@ -116,6 +119,32 @@ Papers with Code 目录快照（`electron/catalog.js` 通过 SQLite 事务读写
 ### 3.5 研究助手数据
 
 复用 `records` 表：`research.tasks` 保存任务/对话轮次（问题、模型、阶段、候选、证据快照、全文片段、结构化阅读笔记、子主题/全局分析、报告与事件），`research.projects` 保存分组，`research.models` 保存多模型配置列表，`research.settings` 保存当前生效的 `{ baseUrl, model }`。API Key 不进入数据库：桌面端按配置 id 使用 `safeStorage` 加密写入应用配置，浏览器预览端仅保存在预览进程内存。研究全文 PDF 与按页解析文本缓存于 `data/fulltext/<id>.pdf` 与 `<id>.v1.json`，随数据目录迁移复制；数据迁移前会检查研究/下载/缓存等在途操作。完整流程与字段见 `docs/RESEARCH_AGENT.md`。
+
+### 3.6 语义检索数据与索引（可选）
+
+默认关闭（`embeddings.config/state.mode = off`），在「设置 → 模型服务 → 语义检索」的检索模式下拉里选择本地模型后才会下载模型并在后台建索引；任何环节失败只记录错误并退回纯 BM25。
+
+- **配置**：`records` 命名空间 `embeddings.config` 的 `state` 保存 `{ mode: off | local, model }`；模型下载与推理全部在本地完成，不保存任何嵌入接口密钥；本地模型缓存在 `data/models/<org>/<model>/onnx/model_quantized.onnx`（随数据目录迁移复制）。旧版配置里的 `mode=api`（已下线的接口嵌入）读取时归一化为 `off`，历史 `apiBaseUrl/apiModel` 字段被忽略。
+- **向量表**：`embeddings(id TEXT PK, model_id, dim, kind, paper_id, chunk_id, page, content_hash, vector BLOB, created_at)`，索引 `(kind, model_id, paper_id)`。`id` 形如 `paper:<model>:<arxiv_id>` / `chunk:<model>:<arxiv_id>#<chunkId>`；`kind=paper` 存「标题+摘要」，`kind=chunk` 存全文分块（嵌入文本前缀为论文标题，展示仍用原片段）。不保存原文，正文仍来自 `data/fulltext`。
+- **向量索引**：`vectorstore.js` 优先加载 `sqlite-vec`（`vec0` 虚表按 `(kind, model, dim)` 建表，cosine 距离 kNN，绑定 rowid 必须用 BigInt）；扩展不可用或查询带 `paperId` 过滤时退回 JS 精确余弦扫描，结果排序语义一致；`status().vectorStore.kind` 会显示 `sqlite-vec` 或 `sqlite-scan`。
+- **嵌入模型**（`embeddings.js`）：默认 `Xenova/bge-small-en-v1.5`（384 维、q8 约 35 MB，查询加检索指令前缀）；可选 `Xenova/multilingual-e5-small`（384 维、约 120 MB，`query: ` / `passage: ` 前缀，支持中文问题直接检索英文论文）。同一模型负责入库与查询；换模型按新 `model_id` 分区存放，不混用。
+- **更换模型自动重建**（`semantic.js`）：`saveConfig` 检测到 `model` 变化时递增配置代际 `generation`、停止并作废旧队列（进行中的旧模型批次完成后不写库，`ensureChunkVectors` 亦校验模型未变才写入，避免新旧模型向量混写）、按旧 `model_id` 删除旧模型全部向量并释放本地 ONNX pipeline（`releaseLocalExtractor`，`dispose` 时释放整个数据目录的本地模型），随后 `scheduleSweep(30)` 自动为新模型全量重建；无需手动触发，也不提供手动「重建索引 / 清除向量」入口。
+- **后台索引队列**（`semantic.js`）：开启/下载模型后扫描 `papers` 表（每批 16 篇）与 `data/fulltext/*.v1.json`（仅尚无全文向量的论文），按 `content_hash` 跳过未变化条目；`papers` 表已删除的论文会清理其摘要向量；研究任务解析 PDF 时按需补齐当前论文片段（`ensureChunkVectors`，哈希相同不重嵌）；写入/收藏/刷新信息流后按 4s / 1.2s / 4s 去抖触发增量扫描，另有每 120 秒与启动 1.5 秒后的兜底扫描；接口 `embeddingsStatus` 返回下载/索引进度与计数。
+- **混合检索链路**（`hybrid.js` + `semantic.js`）：
+  - 片段级：`rankPassages`（BM25 前 20）与向量 Top 20 → `rrfFuse`（`1/(60+rank)`）→ `fusePassages` 规则重排（归一化 `0.55·向量 + 0.30·BM25 + 0.15·RRF`）→ 同页相邻块与 Jaccard≥0.8 近重复去重 → Top 4（按块号排序，保持原输出结构 `{id,page,text}`）。**零命中语义变化**：两路都无候选才返回 `[]`；纯向量命中不再被 BM25 零分提前判空；若混合检索不可用/异常，`research.js` 仍调用原 `selectPassages`。
+  - 摘要级：本地库候选召回（`semantic.hybridPaperSearch`）用 BM25 Top20（`searchResearchPapers`）与摘要向量 Top20 做 RRF，按需从 `papers` 取回 payload，返回 ≤12 篇；失败返回原 BM25 列表。
+- **设置入口**：检索模式与本地模型合并为单个下拉框（`关闭` / 两个本地模型），选中模型即写入 `mode=local` 并触发首次下载，选回关闭即停用；切换模型自动清除旧模型向量并后台重建索引；设置页不提供手动重建或清除索引按钮；向量仅由本地 ONNX 模型生成，不提供远端嵌入接口。
+
+### 3.7 知识 Agent 数据（LangGraph）
+
+全部位于同一个 `ariadne.sqlite`（`CREATE TABLE IF NOT EXISTS` 自动建表，不改 `PRAGMA user_version`）。完整设计（图结构、HITL、哈希链算法、接口与边界）见 `docs/AGENT.md`。
+
+- **`agent_threads`**：`(id PK, title, created_at, updated_at)` 对话线程（与 LangGraph `thread_id` 解耦——LangGraph 的 checkpoint thread 按轮次 `runId` 隔离）。
+- **`agent_runs`**：`(id PK, thread_id, seq, question, mode, route, route_reason, status, current_node, answer, error, declined, model, referenced_ids JSON, interrupt JSON, decision JSON, citations JSON, citations_check JSON, memory JSON, trace_id, tokens_in, tokens_out, created_at, updated_at)`；`status ∈ running | awaiting_approval | completed | failed | cancelled`；对话删除时一并清理。
+- **`agent_spans`**：`(seq PK AUTOINCREMENT, run_id, thread_id, trace_id, node, kind, name, status, started_at, ended_at, duration_ms, tokens_in, tokens_out, detail JSON, prev_hash, hash, created_at)`；`kind ∈ node | subgraph | llm | tool | retrieval | memory | guard | approval`；span 完成时按序落库，`hash = SHA-256(canonical(v:1 + 全部字段 + detail))`、`prev_hash` 链接同一 `trace_id` 上一条，形成可校验哈希链；`detail` 落库前经密钥脱敏与长度截断；`trace.verify()` 重算链并在篡改时返回首个异常 `seq`。
+- **`agent_memories`**：`(id PK, namespace preference|semantic|episodic, key, content, tags JSON, source manual|agent|system, source_run_id, importance, created_at, updated_at, last_accessed_at, access_count)`；每命名空间上限 200 条；Agent 写入必须经 `memory_gate` 审批后再由 `memory_write` 落库；召回按词项重叠 + 重要度 + 时间衰减，偏好类始终保留候选。
+- **`lg_checkpoints` / `lg_writes`**：LangGraph Checkpointer（`NodeSqliteSaver`），结构与官方 `@langchain/langgraph-checkpoint-sqlite` 对齐（`checkpoints(thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata)`、`writes(thread_id, checkpoint_ns, checkpoint_id, task_id, task_path, idx, channel, type, value)`）；序列化使用 `JsonPlusSerializer`，`putWrites` 对 `WRITES_IDX_MAP` 特殊 channel 用 `OR REPLACE`、其余 `OR IGNORE`，批量写入包在 `storage.transaction()`；审批/恢复时用 `Command({ resume })` 从同一 `runId` 的最新 checkpoint 继续，已完成节点不重跑。
+- **审计导出**：`agentAuditExport(runId)` 生成 `schema: ariadne.agent.audit/v1` JSON（thread / run / verification / spans），导出前验证哈希链；导出与 span 明细不包含明文 API Key（已测）。
 
 ## 4. 服务层接口（IPC 白名单）
 
@@ -154,8 +183,20 @@ Papers with Code 目录快照（`electron/catalog.js` 通过 SQLite 事务读写
 | `researchConversationRename` / `researchConversationDelete` / `researchConversationMove` | 任务 ID 与参数 | 对话重命名 / 删除整段会话 / 移动分组 |
 | `researchModelList` / `researchModelSave` / `researchModelRemove` / `researchModelActivate` | 见 `docs/RESEARCH_AGENT.md` | 多模型配置查询/保存/删除/切换当前 |
 | `researchLibraryPapers` / `researchReadFiles` | `{ query?, limit? }` / `paths: string[]` | 本地库论文候选 / 读取引用文件（≤5 个，文本与 PDF 文本层） |
+| `embeddingsStatus` | — | 语义检索状态：模式、模型缓存/下载进度、向量库类型、摘要/片段向量数、索引进度与错误 |
+| `embeddingsConfigure` | `{ mode?, model? }` | 保存语义检索配置（仅 `off` / `local`；`mode=api` 会报错） |
+| `embeddingsDownloadModel` | — | 下载/加载本地模型并开始后台建索引（本地模式） |
+| `agentThreads` / `agentThread` | — / `threadId` | 知识 Agent 对话摘要列表 / 线程详情（含 `runs[]`、待处理 `pendingRunId`） |
+| `agentStart` | `{ question, threadId?, mode?, referencedPaperIds? }` | 发起一轮 Agent 运行：`{ threadId, runId }`；同对话互斥、全局并发 ≤2、引用论文 ≤6 |
+| `agentResume` | `{ runId, decision: { approved, note?, items? } }` | 恢复 `awaiting_approval` 运行（调研执行审批 / 记忆写入审批） |
+| `agentCancel` | `runId` | 取消运行中（AbortSignal）或待审批任务 |
+| `agentRewind` | `{ runId }` | 对话回退：先中止/标记取消该轮及之后处于运行或待审批的轮次，等待图任务收尾后删除这些轮次的 runs、spans 与 LangGraph checkpoint；返回 `{ ok, threadId, removedRuns, firstSeq }` |
+| `agentRerun` | `{ runId, question? }` | 编辑消息并重新发送：先校验新问题、模型、并发与引用论文，再回退到该轮并以新问题重跑（沿用原 mode；已不在本地库的引用论文自动剔除）；自动生成的对话标题随编辑更新 |
+| `agentThreadRename` / `agentThreadDelete` | `{ id, title }` / `id` | 重命名对话 / 删除对话（清理 runs、spans、`lg_*`；运行或待审批中拒绝） |
+| `agentTrace` / `agentAuditExport` | `runId` | 执行追踪 `{ run, spans[], verification }` / 审计 JSON `{ filename, content, verification }` |
+| `agentMemories` / `agentMemorySave` / `agentMemoryDelete` | `{ namespace?, query? }` / `{ namespace?, content, tags?, importance?, key? }` / `id` | 长期记忆查询（含统计）/ 手动新增或 upsert / 删除 |
 
-Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-directory')` → `dialog.showOpenDialog({properties:['openDirectory','createDirectory']})`；另有研究相关通道 `save-research-api-key`、`save-research-config`、`save-research-model`、`remove-research-model`、`pick-research-files`、`export-research-output`，以及数据目录与标题栏主题通道 `pick-data-directory`、`set-data-directory`、`set-titlebar-theme`。
+Electron 额外通道：`ariadne.pickDirectory()` → `ipcMain.handle('pick-directory')` → `dialog.showOpenDialog({properties:['openDirectory','createDirectory']})`；另有研究相关通道 `save-research-api-key`、`save-research-config`、`save-research-model`、`remove-research-model`、`pick-research-files`、`export-research-output`，以及数据目录与标题栏主题通道 `pick-data-directory`、`set-data-directory`、`set-titlebar-theme`。
 
 ## 5. arXiv 抓取与调度
 
@@ -219,10 +260,12 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 
 - **收藏页（`LibraryPage.tsx`）只负责收藏管理**：收藏列表、收藏夹、笔记、导出（BibTeX / 纯文本 / CSV，按当前筛选列表导出；当前列表为空时导出按钮禁用）。v2 新增 `libraryQuery` 本地筛选框，按标题、作者、关键词与笔记做大小写不敏感子串匹配（作用域为当前收藏夹），无匹配时显示专用空态与「清空筛选」。下载队列与下载目录管理已拆到独立的「下载」页签。
 - **笔记按需显示**：默认每张收藏卡片只显示「＋ 写笔记」按钮；点击后该卡片才出现 `<textarea class="note">`（自动聚焦），失焦时若内容变化调用 `updateNote(id, text)` 保存并 toast「笔记已保存」；已有非空笔记的卡片始终显示输入框；「删除笔记」调用 `updateNote(id, '')` 清空并重新折叠回按钮。未创建笔记时不渲染输入框。
-- **收藏夹**：
-  - 顶部 `.folder-bar`：tab 为「全部 / 未分类 / 各收藏夹」（实时显示篇数）；右侧输入框 +「＋ 新建收藏夹」调用 `createFolder({name})`。
-  - 选中自定义收藏夹时显示 `.folder-ops`：当前收藏夹名称、内联「重命名」（`renameFolder`，输入框 + 保存/取消）、「删除收藏夹」（`removeFolder`，确认后夹内论文移回未分类、不删除收藏）。
-  - 每张收藏卡片操作行的 `.folder-select` 下拉（未分类 + 全部收藏夹）调用 `setFavoriteFolder({id, folderId})` 即时移动；卡片 `folderId` 置空即未分类。
+- **收藏夹（管理入口前移到标签，2026-12-31 起）**：
+  - 顶部 `.folder-bar`：`.folder-tabs` = 固定的 `.folder-tabs-fixed`（「全部 / 未分类」）+ 单行横向滚动的 `.folder-tabs-scroll`（各收藏夹标签，实时显示篇数；`overflow-x: auto` + 细滚动条，不再换行挤压）；每个收藏夹标签包在 `.folder-tab-wrap` 内，后跟 `.folder-tab-more`（`⋯`）按钮。
+  - 点击 `⋯` 打开 `position: fixed` 的 `.folder-tab-menu`（宽 168px、`z-index: 80`，按按钮 `getBoundingClientRect()` 定位并夹在视口内，渲染在标签滚动容器之外以免被 `overflow` 裁剪）：显示收藏夹名 +「重命名」「删除收藏夹」。点击外部、按 Esc、滚动或窗口 resize 时收起（外部点击在捕获阶段监听 `pointerdown`，命中 `.folder-tab-menu, .folder-tab-more` 时忽略，保证 `⋯` 可正常切换/收起）。
+  - 「重命名」或双击标签进入内联编辑（`.folder-tab-rename`：输入框 + ✓ / ✕，自动聚焦；Enter 提交 `renameFolder`，Esc 取消）。「删除收藏夹」调 `removeFolder`（`confirm` 确认，夹内论文移回未分类、不删收藏）；**仅当被删的是当前正在查看的收藏夹时才切回「全部」**，删除其他收藏夹不打断当前筛选，并清理重命名态与菜单。
+  - 新建不再常驻输入框：`.folder-add-toggle`（`＋ 新建收藏夹`）点击展开 `.folder-add-form`（输入框 + 创建/取消；Enter 创建、Esc 或取消收起，创建成功自动收起），提交调用 `createFolder({name})`。
+  - 原 `.folder-ops` 管理条（当前收藏夹 / 重命名 / 删除）已移除；每张收藏卡片操作行的 `.folder-select` 下拉（未分类 + 全部收藏夹，圆角 7px）调用 `setFavoriteFolder({id, folderId})` 即时移动；卡片 `folderId` 置空即未分类。
   - 前端按 `folderId` 客户端过滤与计数；`getLibrary` 同时返回 `folders`（含 `count`）供初始化。
 - **收藏时选择收藏夹（`FolderPicker.tsx`）**：`FeedPage`（详细卡片「收藏 (S)」、平铺行内星标）与 `SearchPage`（结果卡片「☆ 收藏」）点击收藏时不直接写入，而是打开弹层：
   - 打开时调用 `getFolders` 读取收藏夹；列出「未分类」+ 各收藏夹（含篇数），单选高亮；底部主按钮动态显示「收藏（未分类）」/「收藏到「X」」。
@@ -441,6 +484,13 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 - CSS 层叠合并（2026-12-31）：将 v1 基础、交互增强、研究工作台优化、frontdesign v2 四层样式按组件合并为单一定义（2138 → 1904 行），移除未使用选择器（`type-chip`、`venue-chip`、`top-stats`、`dl-summary` 等）与冗余声明，`!important` 由 18 处降至 6 处（仅 `prefers-reduced-motion`）；在隔离数据上用 Electron 逐页抓取 30 个场景（7 页签 × 浅/深主题 × 1400/1024/800/560 宽度，含研究报告、阅读弹窗与运行态）全部元素的计算样式与截图，与重构前基线逐项比对，除选中态圆角 6→8px 的统一外无可见差异，控制台 0 报错。
 - 全量审计修复（2026-12-31）：`tests/research.test.mjs` 28 项、`tests/recommendation.test.mjs` 14 项、`tests/feed-sync.test.mjs` 2 项，共 **44 项全部通过**；新增覆盖片段零命中返回空并回退摘要、标题词在 64 词项内不被截断、同页相邻重叠块去重、密集长文超过 400 块仍覆盖至末页；`tsc --noEmit`、`vite build`、Electron `--smoke`（沙箱 + CSP + 异步 safeStorage，无 console error）通过；隔离数据 Electron 逐页截图验证 7 个页签与深色主题无横向溢出；重新生成 `docs/preview.png` / `docs/preview-dark.png`（frontdesign v2）。
 - 研究助手（2026-12）：`node --test tests/*.test.mjs` 共 44 项全部通过，覆盖多模型配置与密钥隔离、附件与引用论文、分组/任务管理、PDF 按页提取/分块（最多 1200 块）/BM25 片段检索、全文片段引用校验与失败降级（含零命中回退）、结构化阅读笔记与多阶段分析及断点续跑；`tsc --noEmit`、`vite build` 通过；Electron 临时数据端到端验证了工作台交互、产出面板、片段引用跳转、笔记与分析渲染及滚动行为。
+- 语义检索 / 混合检索（2026-12-31）：新增 `embeddings.js`、`vectorstore.js`、`hybrid.js`、`semantic.js` 与设置页卡片。`tests/hybrid.test.mjs` 6 项 + `tests/research.test.mjs` 新增 1 项（全文阶段 pickPassages 优先/异常回退），全量 **51 项全部通过**；`tsc --noEmit`、`vite build` 通过。真实模型验证（隔离数据副本）：`bge-small-en-v1.5` q8 本地下载约 6 秒，2,317 篇摘要 + 10 篇缓存 PDF 的 977 个片段全部索引完成约 103 秒、失败 0，查询向量 3–5 ms，论文混合召回 24 ms，片段混合取证重复调用缓存命中约 25 ms；`sqlite-vec` 生效，Electron 界面实测选择模型→下载进度→索引进度→40/40 与全文片段计数、控制台 0 报错。设置页随后简化为「检索模式」单下拉（关闭 / 本地模型二选一），接口嵌入已整体下线（`embedApi`、`setEmbeddingApiKey`、`save-embedding-api-key` 通道与 preload 桥接均删除，旧配置 `mode=api` 读取时归一化为 `off`）。
+- 收藏页交互调整与页面去冗余（2026-12-31）：收藏夹管理前移到标签（`⋯` 菜单、双击内联重命名、`＋ 新建收藏夹` 按钮展开输入框、标签区固定「全部/未分类」+ 单行横向滚动、删除非当前收藏夹不改变当前范围、卡片 `.folder-select` 圆角 2→7px），移除 `.folder-ops` 管理条与 `.folder-rename` 等样式；删除检索/收藏/下载/探索四个页面标题下的说明小字及 `.page-header p`、`.explore-hero p` 规则。验证：`tsc --noEmit`、`vite build`、`npm test`（51/51）通过；Electron（`--disable-gpu --disable-software-rasterizer --no-sandbox`，隔离数据）经 CDP 实测 8 个收藏夹下菜单定位在视口内、菜单重命名、双击重命名 + Esc 取消、按钮新建并自动收起、删除非当前收藏夹保持当前范围、标签溢出滚动（scrollWidth 1015 > clientWidth 821）、`.folder-select` 圆角 7px，并逐页核对四个页面标题下无副标题、布局正常。
+- 知识 Agent（2027-01-01）：新增 `electron/agent/{graph,runtime,sqlite-saver,memory,trace}.js`、`src/pages/AgentPage.tsx` 与第八个页签「知识 Agent」；依赖新增 `@langchain/langgraph@1.8.2`、`@langchain/langgraph-checkpoint@1.2.3`、`@langchain/core@1.5.7`、`zod@4.6.7`（均纯 JS/ESM，无新增原生模块）。主图 12 节点 + 三个子图（`doc_analysis_subgraph` 内嵌 `doc_evidence_subgraph`，实现两层嵌套）；`interrupt()` 两道 HITL 审批门（调研执行 / 记忆写入）经 `Command({ resume })` 恢复；长期记忆表与手动管理；span 哈希链校验与 `ariadne.agent.audit/v1` 审计导出。`tests/agent.test.mjs` 9 项 + 原有 51 项，全量 **60 项全部通过**；`tsc --noEmit`、`vite build` 通过。隔离数据 + 本机假 OpenAI 兼容服务在 Electron 中经 CDP 验证：知识 Agent 页签加载无溢出；自动路由 QA → 记忆审批（批准）→ 完成（引用胶囊、引用校验 1/1、证据与记忆提示）；追踪抽屉 20 个 span、哈希链校验通过、kind 覆盖 记忆/节点/模型/工具/检索/校验/审批；记忆抽屉 2 条（来自 Agent 写入与手动添加）；点击引用胶囊定位证据；新建对话 → 调研审批卡 → 批准 → 完成（4 个引用胶囊、校验 4/4、追踪 26 个 span 含子图/工具、哈希链通过）；全程控制台 0 报错。
+- 语义检索设置精简与换模型自动重建（2027-01-02）：设置页删除「重建索引」「清除并关闭 / 清除已建索引」按钮与对应前端函数，后端移除 `embeddingsRebuild` / `embeddingsClear` 通道及 `semantic.rebuild()` / `clearIndex()`；`saveConfig` 检测到模型变化时递增配置代际、作废旧队列与进行中批次、按旧 `model_id` 清理旧模型向量并释放其 ONNX pipeline，随后延迟 30ms 自动为新模型全量重建（`embedTexts` / `ensureChunkVectors` 显式携带 `modelId` 并在模型变化时丢弃旧结果，防止混写）。`tests/hybrid.test.mjs` 由 6 项增至 8 项（换模型自动清理 + 后台重建；索引进行中换模型不混写不残留），全量 **62 项全部通过**；`tsc --noEmit`、`vite build` 通过。
+- 正式更名 Ariadne（2027-01-02）：品牌、包名（`ariadne`）、`appId`、`productName`、安装包/可执行文件名、窗口与页面标题、界面文案、导出文件名、`User-Agent`、审计 schema 与文件名、`window.ariadne` 桥、`ARIADNE_DATA` 环境变量、主题键 `ariadne.theme`、README 与 docs 全部名称引用统一替换；数据与配置无损兼容（旧 `papertok.sqlite` 自动复制为 `ariadne.sqlite` 并保留备份，旧桌面配置 `papertok-desktop.json` 首次启动复制，旧 `PAPERTOK_DATA` 与 `pt.theme` 回退读取）。`tests/recommendation.test.mjs` 新增旧库复制测试，全量 **63 项全部通过**；`tsc --noEmit`、`vite build` 通过。
+- 知识 Agent 消息编辑与对话回退（2027-01-02）：新增 `agentRewind` / `agentRerun` 通道与 `semantic` 无关的运行时方法；`AgentPage` 用户气泡增加「编辑 / 回退」——编辑内联保存并重发，回退确认后删除该轮及之后轮次、清理 span 与 checkpoint 并回填问题；`tests/agent.test.mjs` 9 → 12 项（回退清理、编辑重发替换后续轮次与标题同步、待审批轮次回退），全量 **66 项全部通过**；`tsc --noEmit`、`vite build` 通过；隔离数据 + 假模型服务在 Electron 中经 CDP 验证两轮问答 → 编辑第一轮（文本回显、替换为 1 轮、答案更新）→ 回退（轮次清零、问题回填输入框、提示出现）→ 重新发送成功，控制台 0 报错。
+- 内存泄漏审计（2026-12-31，静态审查 + 小样本实测，未改代码）：前端 `setInterval` / `keydown` / `setTimeout` 清理完整、blob URL 已 revoke；`cache.js` 有界（maxEntries 40–100、papers 5000、32 MB、LRU；`pool:v1:pwc:merged` pinned 上限 600 id）；下载进度与 research `active` 均在 `finally` 清理；语义检索定时器 `unref` + `dispose` 清理。实测 3,000 次 `trackEvent` + 100 次 `getFeedPage`：堆 7.2 → 7.8 MB（增长全部来自 `SqliteStorage.eventIds`），feed 热路径稳定。发现的待修项见 §12 第 10 条。
 
 **尚未验证 / 待补**
 
@@ -453,9 +503,16 @@ Electron 额外通道：`papertok.pickDirectory()` → `ipcMain.handle('pick-dir
 
 1. **连接复用**：代理模式下每次 `httpGet` 新建 `ProxyAgent`，可改为进程级/请求池复用（预计每请求省 0.1–0.5s）。
 2. **优先级取消**：用户快速切换筛选时，低优先级预取与在途请求缺少 `AbortController` 取消；可加请求代号（generation）丢弃过期结果并取消任务。
-3. **推荐增强**：接入 Semantic Scholar/OpenAlex 补引用数与质量分、向量模型增强语义；曝光公平的 UCB 可细化到主题级；可选“探索度滑块”。
+3. **推荐增强**：接入 Semantic Scholar/OpenAlex 补引用数与质量分；发现页推荐召回仍为词项 BM25，可继续用已建好的摘要向量增强（本地库候选与全文片段已支持可选混合检索）；曝光公平的 UCB 可细化到主题级；可选“探索度滑块”。
 4. **缓存设置**：`settings.cacheMaxEntries`/`cacheEnabled` 已有后端支持，界面暂无入口（由 SQLite 设置记录保存）；`settings.feedCount` 等偏好目前在前端 `localStorage`。
 5. **导出与多端**：收藏导出（BibTeX/TXT/CSV）目前为前端 Blob 下载；没有云同步（本地优先）。
 6. **API 合规红线**：任何情况下不要对 export API 开多路并发；下载并发若启用也需保持独立队列与间隔。
 7. **研究检索缓存**：arXiv 检索池缓存 `freshTtl = Number.MAX_SAFE_INTEGER`，研究检索同一查询式不会自动感知之后新发表的论文；可增加 TTL/强制刷新策略，并评估接入 OpenAlex、Semantic Scholar 作为补充来源。
-8. **研究全文与语义**：全文仅解析 PDF 文本层（不做 OCR、表格/公式结构化），页码为 PDF 页序；语义筛选、阅读笔记与引用语义支持度依赖模型判断，引用校验只验证编号与片段存在；阅读笔记逐篇顺序调用，单任务模型调用上限 18 次，成本与延迟随论文数增长。
+8. **语义检索边界**：本地嵌入模型首次需下载（bge-small 约 35 MB，e5-small 约 120 MB），首次建索引需 1–2 分钟（2,317 篇摘要 + 已解析 PDF）；arXiv 在线候选不走向量（只有标题摘要且不落本地全文）；扫描版 PDF 无文本层不产生片段向量；切换模型时自动清理旧模型向量并后台重建新模型索引（重建期间退回 BM25）；评测集（Recall@20 / 引用支持率对比 BM25、向量、RRF、重排）尚未建立，默认值仍需后续用真实数据校准。
+9. **研究全文与语义**：全文仅解析 PDF 文本层（不做 OCR、表格/公式结构化），页码为 PDF 页序；语义筛选、阅读笔记与引用语义支持度依赖模型判断，引用校验只验证编号与片段存在；阅读笔记逐篇顺序调用，单任务模型调用上限 18 次，成本与延迟随论文数增长。
+10. **内存增长点（2026-12-31 审计发现，尚未修复）**：
+    - `storage.js` 的 `SqliteStorage.eventIds` Set 只增不删（`writeStore` 只追加；`behavior_events` 表与 `store.recommend.events` 仅保留 500 条），长会话缓慢增长（约 0.2 KB/条）；可在每轮 `writeStore` 后用当前 500 条事件的 id 重建该 Set。
+    - `embeddings.js` 的 `extractorCache` / `failedModels` 无淘汰、不调用 ONNX pipeline 的 `dispose()`：切换数据目录或模型后旧 pipeline 常驻内存（每个模型数十至上百 MB，pipeline 自带 `async dispose()`）；可在 `semantic.dispose()` 或目录/模型变更时释放。
+    - `recommend.js` 的 `exposures.papers` 计数表无上限且随 `recommend.preferences` 整包 JSON 写库（`lastShown` 已有 3000 上限）；`ingestedIds` 不随 `rec.papers`（1500 上限）裁剪；`muted` 过期项不清理。
+    - 非泄漏但常驻：8 个页签常驻挂载（`display: contents/none`，各页 state 与 DOM 不释放）、`storage.snapshots` 缓存整命名空间 JSON；`ResearchPage` 可见时每 1s 拉取完整任务、每 2.5s 拉取全量任务索引，`readResearchTasks()` 每次全量 `JSON.parse` 所有任务（含长报告），任务多时产生 GC 抖动，可在任务进入终态后停止 1s 轮询并改用摘要列查询。
+11. **知识 Agent 边界**：模型输出采用 JSON 约定 + 容错解析（未使用 Function Calling / tools 协议）；界面按 1.2s 轮询节点进度，不做逐 token 流式；引用校验仅验证 `[E#]`/`[E#.#]` 编号存在性，不验证语义支持度；哈希链只能发现本机 SQLite 写入之后被改动的 span，不防御拥有文件写权限并整体重写链的攻击者（后续可用系统密钥签名链头或外部锚定）；长期记忆为关键词重叠 + 重要度召回（未接入向量检索），每个命名空间上限 200 条；取消后的运行不支持续跑（重新提问会创建新 runId 与新 checkpoint 线程）；`@langchain/*` 为纯 JS/ESM，`npm run dist` 打包后的加载尚未实测；Agent 与「研究助手」各自有对话/任务存储，互不共享历史。

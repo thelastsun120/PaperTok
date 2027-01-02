@@ -8,7 +8,7 @@ import * as core from './electron/core.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, 'dist');
-const DATA = process.env.PAPERTOK_DATA || path.join(process.cwd(), 'data');
+const DATA = process.env.ARIADNE_DATA || process.env.PAPERTOK_DATA || path.join(process.cwd(), 'data');
 const PORT = Number(process.env.PORT) || 8790;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
@@ -52,4 +52,4 @@ const server = http.createServer(async (req, res) => {
     res.end(String(err?.message || err));
   }
 });
-server.listen(PORT, '127.0.0.1', () => console.log(`PaperTok preview: http://127.0.0.1:${PORT}  (data: ${DATA})`));
+server.listen(PORT, '127.0.0.1', () => console.log(`Ariadne preview: http://127.0.0.1:${PORT}  (data: ${DATA})`));

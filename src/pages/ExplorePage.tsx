@@ -295,7 +295,6 @@ export default function ExplorePage({ taxonomy, toast, onChanged, onPick, active
         <div>
           <div className="page-eyebrow">论文地图 · Papers with Code 目录</div>
           <h1>探索研究方向</h1>
-          <p>按趋势、方法、任务、领域或学者进入专属信息流；点击任意卡片即可开始浏览。</p>
         </div>
         <div className="explore-sync">
           {catalog?.syncedAt ? <span><i className="sync-dot" />目录同步于 {fmtSync(catalog.syncedAt)}</span> : null}

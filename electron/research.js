@@ -274,7 +274,7 @@ function evidenceForPrompt(evidence) {
   });
 }
 
-export function createResearchRuntime({ db, search, postJson, getPapers = () => [], loadFullText = async () => null, initialApiKey = '', initialApiKeys = {} }) {
+export function createResearchRuntime({ db, search, postJson, getPapers = () => [], loadFullText = async () => null, pickPassages = null, initialApiKey = '', initialApiKeys = {} }) {
   const active = new Map();
   const apiKeys = new Map(Object.entries(initialApiKeys || {}).filter(([, value]) => typeof value === 'string' && value));
   let pendingKey = initialApiKey || '';
@@ -461,7 +461,21 @@ export function createResearchRuntime({ db, search, postJson, getPapers = () => 
               const chunks = chunkPages(record.pages);
               // 标题词通常最干净、噪声最少，放在最前以降低 64 词项上限时被检索词/问题挤掉的风险
               const queryText = [item.title, ...(task.queries || []), task.question].join(' ');
-              const picked = selectPassages(chunks, queryText, { limit: FULLTEXT_PASSAGE_LIMIT });
+              // 混合检索（BM25 + 向量 + RRF + 重排）：不可用/失败返回 null，退回纯 BM25；[] 表示两路都未命中
+              let picked = null;
+              if (typeof pickPassages === 'function') {
+                try {
+                  picked = await pickPassages({
+                    paperId: item.paperId, title: item.title, question: task.question,
+                    queries: task.queries || [], chunks, signal,
+                  });
+                } catch (error) {
+                  if (signal.aborted) throw error;
+                  picked = null;
+                }
+              }
+              if (!Array.isArray(picked)) picked = selectPassages(chunks, queryText, { limit: FULLTEXT_PASSAGE_LIMIT });
+              signal.throwIfAborted();
               if (picked.length) {
                 item.location = 'full_text';
                 item.passages = picked.map((passage) => ({ id: passage.id, page: passage.page, text: passage.text }));
@@ -694,6 +708,7 @@ export function createResearchRuntime({ db, search, postJson, getPapers = () => 
     },
     get,
     isBusy: () => active.size > 0,
+    modelConfig: () => resolveModel({}),
     exportKeys: () => ({ pendingKey, keys: Object.fromEntries(apiKeys) }),
     loadKeys(keys = {}, legacyKey = '') {
       for (const [id, key] of Object.entries(keys || {})) {
@@ -763,7 +778,7 @@ export function createResearchRuntime({ db, search, postJson, getPapers = () => 
       return {
         baseUrl: current?.baseUrl || '', model: current?.model || '',
         keyConfigured: current ? !!apiKeys.get(current.id) : !!pendingKey,
-        dataDir: db.file ? db.file.replace(/[\\/][^\\/]+$/, '') : '', dataDirLocked: !!process.env.PAPERTOK_DATA,
+        dataDir: db.file ? db.file.replace(/[\\/][^\\/]+$/, '') : '', dataDirLocked: !!(process.env.ARIADNE_DATA || process.env.PAPERTOK_DATA),
       };
     },
     settingsSet(input, persistKey = () => {}) {
@@ -914,3 +929,4 @@ export function saveResearchModel(args, persistKey) { return runtime.saveModel(a
 export function removeResearchModel(id, persistKey) { return runtime.removeModel(id, persistKey); }
 export function activateResearchModel(id) { return runtime.activateModel(id); }
 export function isResearchBusy() { return !!runtime?.isBusy(); }
+export function getResearchModelConfig() { return runtime ? runtime.modelConfig() : null; }

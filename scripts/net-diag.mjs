@@ -48,7 +48,7 @@ const env = {
 };
 const sys = readWindowsSystemProxy();
 
-console.log('================ PaperTok 网络诊断 ================');
+console.log('================ Ariadne 网络诊断 ================');
 console.log(`平台: ${process.platform} | 目标: ${HOST}:443`);
 console.log(`环境变量代理: HTTPS_PROXY=${env.httpsProxy ? mask(env.httpsProxy) : '(未设置)'} HTTP_PROXY=${env.httpProxy ? mask(env.httpProxy) : '(未设置)'} NO_PROXY=${env.noProxy || '(未设置)'}`);
 if (sys) {
@@ -114,7 +114,7 @@ for (const c of candidates) {
     const agent = c.proxy
       ? new undici.ProxyAgent({ uri: c.proxy, connect: { timeout: 15000 } })
       : new undici.Agent({ connect: { timeout: 15000 } });
-    const res = await undici.fetch(SMALL, { dispatcher: agent, headers: { 'User-Agent': 'PaperTok/0.1 net-diag', Accept: '*/*' }, signal: AbortSignal.timeout(45000) });
+    const res = await undici.fetch(SMALL, { dispatcher: agent, headers: { 'User-Agent': 'Ariadne/0.1 net-diag', Accept: '*/*' }, signal: AbortSignal.timeout(45000) });
     const tHead = ms(t0);
     const text = await res.text();
     const tBody = ms(t0);
@@ -143,7 +143,7 @@ if (STRESS) {
   for (let i = 1; i <= 5; i++) {
     const t0 = now();
     try {
-      const res = await undici.fetch(SMALL, { dispatcher: agent, headers: { 'User-Agent': 'PaperTok/0.1 net-diag' }, signal: AbortSignal.timeout(30000) });
+      const res = await undici.fetch(SMALL, { dispatcher: agent, headers: { 'User-Agent': 'Ariadne/0.1 net-diag' }, signal: AbortSignal.timeout(30000) });
       await res.text();
       if (res.status === 200) ok += 1;
       console.log(`  #${i} OK ${ms(t0)}ms status=${res.status}`);
@@ -163,7 +163,7 @@ if (FULL) {
     let agent = null;
     try {
       agent = c.proxy ? new undici.ProxyAgent({ uri: c.proxy, connect: { timeout: 15000 } }) : new undici.Agent({ connect: { timeout: 15000 } });
-      const res = await undici.fetch(BIG, { dispatcher: agent, headers: { 'User-Agent': 'PaperTok/0.1 net-diag' }, signal: AbortSignal.timeout(150000) });
+      const res = await undici.fetch(BIG, { dispatcher: agent, headers: { 'User-Agent': 'Ariadne/0.1 net-diag' }, signal: AbortSignal.timeout(150000) });
       const tHead = ms(t0);
       const text = await res.text();
       const entries = (text.match(/<entry>/g) || []).length;

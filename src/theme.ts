@@ -5,7 +5,7 @@ export function readInitialTheme(): Theme {
   try {
     const q = new URLSearchParams(window.location.search).get('theme');
     if (q === 'dark' || q === 'light') return q;
-    const saved = window.localStorage.getItem('pt.theme');
+    const saved = window.localStorage.getItem('ariadne.theme') || window.localStorage.getItem('pt.theme');
     if (saved === 'dark' || saved === 'light') return saved;
     if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
   } catch {
@@ -18,7 +18,7 @@ export function readInitialTheme(): Theme {
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
   try {
-    window.localStorage.setItem('pt.theme', theme);
+    window.localStorage.setItem('ariadne.theme', theme);
   } catch {
     /* ignore */
   }

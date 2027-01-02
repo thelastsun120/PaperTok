@@ -14,7 +14,7 @@ import { tokenize } from '../electron/lexical.js';
 const cleanups = new Map();
 
 function temporaryDirectory(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-test-'));
   cleanups.set(dir, []);
   t.after(() => {
     for (const cleanup of cleanups.get(dir).reverse()) cleanup();
@@ -92,7 +92,7 @@ test('旧缓存导入中途失败会回滚用户数据与迁移版本', (t) => {
   const file = path.join(dir, 'cache', 'papers.json');
   fs.writeFileSync(file, JSON.stringify({ papers: { bad: { title: 'Invalid tags', tags: 'invalid' } } }));
   assert.throws(() => new SqliteStorage(dir), /join/);
-  const failed = new DatabaseSync(path.join(dir, 'papertok.sqlite'));
+  const failed = new DatabaseSync(path.join(dir, 'ariadne.sqlite'));
   try {
     assert.equal(failed.prepare('SELECT count(*) AS n FROM records').get().n, 0);
     assert.equal(failed.prepare('PRAGMA user_version').get().user_version, 0);
@@ -291,4 +291,18 @@ test('中文检索兴趣在无词面重叠时按概念相关度排序', () => {
   const result = rankForYou(candidates, 4, buildProfile());
   assert.equal(result.items[0].arxiv_id, 'mm1');
   assert.ok(result.items[0].reasons.some((reason) => reason.includes('主题')));
+});
+
+test('更名兼容：旧 papertok.sqlite 自动复制为 ariadne.sqlite 并保留原库备份', (t) => {
+  const dir = temporaryDirectory(t);
+  const legacyFile = path.join(dir, 'papertok.sqlite');
+  const raw = new DatabaseSync(legacyFile);
+  raw.exec("CREATE TABLE records (namespace TEXT NOT NULL, key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(namespace, key)); INSERT INTO records VALUES ('settings', 'marker', '{\"ok\":true}');");
+  raw.close();
+
+  const storage = database(t, dir);
+  assert.ok(fs.existsSync(path.join(dir, 'ariadne.sqlite')), '应生成新的 ariadne.sqlite');
+  assert.ok(fs.existsSync(legacyFile), '旧库应保留为备份');
+  const row = storage.db.prepare("SELECT payload FROM records WHERE namespace='settings' AND key='marker'").get();
+  assert.equal(row?.payload, '{"ok":true}');
 });

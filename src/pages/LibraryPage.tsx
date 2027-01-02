@@ -57,8 +57,12 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
   const [editingNotes, setEditingNotes] = useState<Set<string>>(new Set());
   const [activeFolder, setActiveFolder] = useState<string>(ALL);
   const [folderName, setFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [folderMenu, setFolderMenu] = useState<{ id: string; left: number; top: number } | null>(null);
   const [libraryQuery, setLibraryQuery] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+
+  const FOLDER_MENU_WIDTH = 168;
 
   const load = useCallback(async () => {
     try {
@@ -79,6 +83,28 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
     if (!active) return;
     void load();
   }, [active, load]);
+
+  // 收藏夹管理菜单：点击外部、Esc、滚动或窗口尺寸变化时收起
+  useEffect(() => {
+    if (!folderMenu) return undefined;
+    const close = () => setFolderMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      const el = event.target as HTMLElement | null;
+      if (el?.closest?.('.folder-tab-menu, .folder-tab-more')) return;
+      close();
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [folderMenu]);
 
   const folderIds = new Set(folders.map((f) => f.id));
   const folderItems = items.filter((f) => {
@@ -159,11 +185,27 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
     try {
       const r = await call<{ folder: FolderInfo }>('createFolder', { name: nm });
       setFolderName('');
+      setCreatingFolder(false);
       await load();
       toast(`已创建收藏夹：${r.folder.name}`);
     } catch (e) {
       toast(errMsg(e), 'err');
     }
+  }
+
+  function startRename(folder: FolderInfo) {
+    setFolderMenu(null);
+    setRenaming({ id: folder.id, name: folder.name });
+  }
+
+  function toggleFolderMenu(folder: FolderInfo, button: HTMLElement) {
+    setCreatingFolder(false);
+    setFolderMenu((current) => {
+      if (current?.id === folder.id) return null;
+      const rect = button.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.right - FOLDER_MENU_WIDTH, window.innerWidth - FOLDER_MENU_WIDTH - 8));
+      return { id: folder.id, left, top: rect.bottom + 6 };
+    });
   }
 
   async function submitRename(e: FormEvent) {
@@ -185,7 +227,10 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
     if (!window.confirm(`删除收藏夹“${f.name}”？夹内论文会移回未分类，不会删除收藏。`)) return;
     try {
       const r = await call<{ moved: number }>('removeFolder', f.id);
-      setActiveFolder(ALL);
+      // 只有删除当前正在查看的收藏夹时才跳回「全部」，从标签菜单删除其他收藏夹不影响当前范围
+      setActiveFolder((cur) => (cur === f.id ? ALL : cur));
+      setRenaming((cur) => (cur?.id === f.id ? null : cur));
+      setFolderMenu(null);
       await load();
       toast(`已删除收藏夹（${r.moved} 篇移回未分类）`);
       onLibraryChanged();
@@ -207,7 +252,7 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
 
   function exportBib() {
     if (!visible.length) return toast('当前列表为空', 'warn');
-    downloadFile(`papertok-${visible.length}.bib`, visible.map(bibtex).join('\n\n') + '\n', 'text/plain;charset=utf-8');
+    downloadFile(`ariadne-${visible.length}.bib`, visible.map(bibtex).join('\n\n') + '\n', 'text/plain;charset=utf-8');
     toast('已导出 BibTeX');
   }
 
@@ -222,7 +267,7 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
           .join('\n');
       })
       .join('\n\n---\n\n');
-    downloadFile(`papertok-${visible.length}.txt`, text + '\n', 'text/plain;charset=utf-8');
+    downloadFile(`ariadne-${visible.length}.txt`, text + '\n', 'text/plain;charset=utf-8');
     toast('已导出纯文本');
   }
 
@@ -233,7 +278,7 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
       const p = f.paper;
       return [p.arxiv_id, p.title, (p.authors || []).join('; '), fmtDate(p.published), (p.categories || []).join('; '), p.abs_url, notes[p.arxiv_id] || ''].map(csvCell).join(',');
     });
-    downloadFile(`papertok-${visible.length}.csv`, '\ufeff' + [header.join(','), ...rows].join('\r\n'), 'text/csv;charset=utf-8');
+    downloadFile(`ariadne-${visible.length}.csv`, '\ufeff' + [header.join(','), ...rows].join('\r\n'), 'text/csv;charset=utf-8');
     toast('已导出 CSV');
   }
 
@@ -243,7 +288,6 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
         <div>
           <div className="page-eyebrow">本地文献库 · SQLite 持久化</div>
           <h1>我的收藏 <span className="chip">{items.length} 篇</span></h1>
-          <p>按收藏夹整理文献、记录阅读笔记，并导出当前筛选结果。</p>
         </div>
         <div className="lib-export-group">
           <button className="btn small" onClick={exportBib} disabled={!visible.length} title="导出当前显示的收藏为 BibTeX">BibTeX</button>
@@ -265,65 +309,80 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
 
       <div className="folder-bar">
         <div className="folder-tabs">
-          <button className={`folder-tab${activeFolder === ALL ? ' active' : ''}`} onClick={() => setActiveFolder(ALL)}>
-            全部 <em>{items.length}</em>
-          </button>
-          <button className={`folder-tab${activeFolder === '' ? ' active' : ''}`} onClick={() => setActiveFolder('')}>
-            未分类 <em>{unfiledCount}</em>
-          </button>
-          {folders.map((f) => (
-            <button key={f.id} className={`folder-tab${activeFolder === f.id ? ' active' : ''}`} onClick={() => setActiveFolder(f.id)}>
-              {f.name} <em>{folderCount(f.id)}</em>
+          <div className="folder-tabs-fixed">
+            <button className={`folder-tab${activeFolder === ALL ? ' active' : ''}`} onClick={() => setActiveFolder(ALL)}>
+              全部 <em>{items.length}</em>
             </button>
-          ))}
-        </div>
-        <form className="folder-add" onSubmit={createFolder}>
-          <input
-            type="text"
-            value={folderName}
-            onChange={(e) => setFolderName(e.target.value)}
-            placeholder="新收藏夹名称"
-            maxLength={30}
-          />
-          <button className="btn small primary" type="submit" disabled={!folderName.trim()}>
-            ＋ 新建收藏夹
-          </button>
-        </form>
-      </div>
-
-      {activeFolderObj && (
-        <div className="folder-ops">
-          {renaming?.id === activeFolderObj.id ? (
-            <form className="folder-rename" onSubmit={submitRename}>
-              <input
-                type="text"
-                value={renaming.name}
-                onChange={(e) => setRenaming({ id: activeFolderObj.id, name: e.target.value })}
-                maxLength={30}
-                autoFocus
-              />
-              <button className="btn small primary" type="submit">
-                保存
-              </button>
-              <button className="btn small ghost" type="button" onClick={() => setRenaming(null)}>
-                取消
-              </button>
-            </form>
-          ) : (
-            <>
-              <span className="folder-current">
-                当前收藏夹：<b>{activeFolderObj.name}</b>
-              </span>
-              <button className="btn small ghost" onClick={() => setRenaming({ id: activeFolderObj.id, name: activeFolderObj.name })}>
-                重命名
-              </button>
-              <button className="btn small ghost danger" onClick={() => deleteFolder(activeFolderObj)}>
-                删除收藏夹
-              </button>
-            </>
+            <button className={`folder-tab${activeFolder === '' ? ' active' : ''}`} onClick={() => setActiveFolder('')}>
+              未分类 <em>{unfiledCount}</em>
+            </button>
+          </div>
+          {folders.length > 0 && (
+            <div className="folder-tabs-scroll" role="group" aria-label="收藏夹">
+              {folders.map((f) => renaming?.id === f.id ? (
+                <form className="folder-tab-rename" key={f.id} onSubmit={submitRename}>
+                  <input
+                    type="text"
+                    value={renaming.name}
+                    onChange={(e) => setRenaming({ id: f.id, name: e.target.value })}
+                    maxLength={30}
+                    autoFocus
+                    aria-label="收藏夹名称"
+                    onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setRenaming(null); } }}
+                  />
+                  <button type="submit" className="folder-rename-btn" aria-label="保存名称" title="保存（Enter）"><Icon name="check" /></button>
+                  <button type="button" className="folder-rename-btn" aria-label="取消重命名" title="取消（Esc）" onClick={() => setRenaming(null)}><Icon name="close" /></button>
+                </form>
+              ) : (
+                <span className="folder-tab-wrap" key={f.id}>
+                  <button
+                    type="button"
+                    className={`folder-tab${activeFolder === f.id ? ' active' : ''}`}
+                    onClick={() => setActiveFolder(f.id)}
+                    onDoubleClick={() => startRename(f)}
+                    title="单击筛选；双击重命名；点 ⋯ 可重命名或删除"
+                  >
+                    {f.name} <em>{folderCount(f.id)}</em>
+                  </button>
+                  <button
+                    type="button"
+                    className={`folder-tab-more${folderMenu?.id === f.id ? ' open' : ''}`}
+                    aria-label={`管理收藏夹 ${f.name}`}
+                    aria-haspopup="menu"
+                    aria-expanded={folderMenu?.id === f.id}
+                    title="重命名 / 删除收藏夹"
+                    onClick={(e) => toggleFolderMenu(f, e.currentTarget)}
+                  >
+                    ⋯
+                  </button>
+                </span>
+              ))}
+            </div>
           )}
         </div>
-      )}
+        <div className="folder-add">
+          {creatingFolder ? (
+            <form className="folder-add-form" onSubmit={createFolder}>
+              <input
+                type="text"
+                value={folderName}
+                onChange={(e) => setFolderName(e.target.value)}
+                placeholder="新收藏夹名称"
+                maxLength={30}
+                autoFocus
+                aria-label="新收藏夹名称"
+                onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setFolderName(''); setCreatingFolder(false); } }}
+              />
+              <button className="btn small primary" type="submit" disabled={!folderName.trim()}>创建</button>
+              <button className="btn small ghost" type="button" onClick={() => { setFolderName(''); setCreatingFolder(false); }}>取消</button>
+            </form>
+          ) : (
+            <button type="button" className="btn small ghost folder-add-toggle" onClick={() => { setFolderName(''); setCreatingFolder(true); }}>
+              <Icon name="plus" />新建收藏夹
+            </button>
+          )}
+        </div>
+      </div>
 
       {items.length === 0 && (
         <div className="empty">
@@ -423,6 +482,27 @@ export default function LibraryPage({ toast, onLibraryChanged, onSearch, onPickV
           </article>
         );
       })}
+
+      {folderMenu && (() => {
+        const target = folders.find((item) => item.id === folderMenu.id);
+        if (!target) return null;
+        return (
+          <div
+            className="folder-tab-menu"
+            role="menu"
+            aria-label={`管理收藏夹 ${target.name}`}
+            style={{ left: folderMenu.left, top: folderMenu.top }}
+          >
+            <div className="folder-tab-menu-title">{target.name}</div>
+            <button type="button" role="menuitem" onClick={() => startRename(target)}>
+              <Icon name="edit" />重命名
+            </button>
+            <button type="button" role="menuitem" className="danger" onClick={() => { setFolderMenu(null); void deleteFolder(target); }}>
+              <Icon name="trash" />删除收藏夹
+            </button>
+          </div>
+        );
+      })()}
     </main>
   );
 }

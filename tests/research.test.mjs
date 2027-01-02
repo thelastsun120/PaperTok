@@ -64,7 +64,7 @@ const defaultStageReply = (body, reportText = '研究基于所选论文摘要。
 };
 
 function fixture(t, overrides = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-research-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-research-'));
   const db = new SqliteStorage(dir);
   t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   db.writeCache(null, new Map([[paper.arxiv_id, paper]]));
@@ -272,7 +272,7 @@ test('输入与并发限制先校验，错误日志不落模型密钥', async (t
 });
 
 test('Core 正常入口通过本地兼容模型服务完成研究及持久化', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-research-core-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-research-core-'));
   const db = new SqliteStorage(dir);
   db.writeCache(new Map([['pool:v1:test', {
     key: 'pool:v1:test', items: [{ id: paper.arxiv_id }], fetchedAt: Date.now(), lastAccessAt: Date.now(), freshTtl: Number.MAX_SAFE_INTEGER,
@@ -433,7 +433,7 @@ test('模型请求使用单个 Bearer 前缀，401 区分缺少密钥和认证�
 });
 
 test('数据目录迁移保留数据库、缓存和研究证据，目标有数据时拒绝覆盖', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-data-move-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-data-move-'));
   const source = path.join(dir, 'source');
   const destination = path.join(dir, 'destination');
   const occupied = path.join(dir, 'occupied');
@@ -467,7 +467,7 @@ test('数据目录迁移保留数据库、缓存和研究证据，目标有数�
 });
 
 test('活动研究期间拒绝切换数据目录', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-data-busy-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-data-busy-'));
   const source = path.join(dir, 'source');
   fs.mkdirSync(source);
   core.init(source);
@@ -612,11 +612,11 @@ test('分组与任务支持重命名和删除，运行中的任务不可删除',
 });
 
 test('本地文件读取支持文本与可解析 PDF，拒绝不支持的类型', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-attach-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-attach-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, 'notes.md'), '# 笔记\n关注 RAG 评测\n');
   fs.writeFileSync(path.join(dir, 'blob.bin'), Buffer.from([0, 1, 2, 3]));
-  const pdf = Buffer.from(`%PDF-1.4\n1 0 obj << /Length 78 >>\nstream\nBT /F1 12 Tf 72 720 Td (Hello PaperTok PDF extraction test) Tj ET\nendstream\nendobj\n%%EOF`, 'latin1');
+  const pdf = Buffer.from(`%PDF-1.4\n1 0 obj << /Length 78 >>\nstream\nBT /F1 12 Tf 72 720 Td (Hello Ariadne PDF extraction test) Tj ET\nendstream\nendobj\n%%EOF`, 'latin1');
   fs.writeFileSync(path.join(dir, 'paper.pdf'), pdf);
   const result = await readAttachments([path.join(dir, 'notes.md'), path.join(dir, 'paper.pdf'), path.join(dir, 'blob.bin'), path.join(dir, 'missing.txt')]);
   assert.equal(result.items.length, 2);
@@ -625,7 +625,7 @@ test('本地文件读取支持文本与可解析 PDF，拒绝不支持的类型'
   assert.match(note.text, /RAG 评测/);
   const pdfItem = result.items.find((item) => item.name === 'paper.pdf');
   assert.equal(pdfItem.kind, 'pdf');
-  assert.match(pdfItem.text, /Hello PaperTok PDF extraction test/);
+  assert.match(pdfItem.text, /Hello Ariadne PDF extraction test/);
   assert.equal(result.errors.length, 2);
   assert.ok(result.errors.some((message) => message.includes('blob.bin')));
   assert.ok(result.errors.some((message) => message.includes('missing.txt')));
@@ -660,7 +660,7 @@ function buildPdf(pageTexts) {
 }
 
 test('PDF 按页提取、分块与 BM25 片段筛选，全文缓存避免重复下载', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'papertok-fulltext-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ariadne-fulltext-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const page1 = 'Retrieval evaluation introduction ' + 'background text about benchmarks and datasets '.repeat(8);
   const page2 = 'Method section dense retrieval evaluation uses recall and normalized discounted gain ' + 'method details '.repeat(20);
@@ -984,4 +984,56 @@ test('全文与查询无词面交集时不误标为全文证据，回退摘要�
   assert.equal(evidence.fulltextStatus, 'failed');
   assert.match(evidence.fulltextError, /全文未切分出可用片段/);
   assert.deepEqual(done.fulltextSummary, { total: 1, succeeded: 0, failed: 1 });
+});
+
+test('全文阶段接入混合检索：pickPassages 结果优先，异常或不可用时回退 BM25', async (t) => {
+  const pages = [{ page: 2, text: 'Quantum error correction with photonic qubits and fault tolerant logical gates. '.repeat(4) }];
+  let mode = 'hybrid';
+  let seen = null;
+  const { runtime } = fixture(t, {
+    search: async () => [paper],
+    loadFullText: async () => ({ pages, totalPages: 1 }),
+    pickPassages: async (ctx) => {
+      seen = { paperId: ctx.paperId, chunkCount: ctx.chunks.length, hasSignal: !!ctx.signal, queries: ctx.queries };
+      if (mode === 'throw') throw new Error('向量服务异常');
+      if (mode === 'null') return null;
+      const last = ctx.chunks[ctx.chunks.length - 1];
+      return [{ id: last.id, page: last.page, text: last.text.slice(0, 90) }];
+    },
+    postJson: async (_url, body) => {
+      const system = body.messages[0].content;
+      if (system.includes('拆为')) return completion('{"queries":["quantum error correction"]}');
+      if (system.includes('语义相关性筛选')) return selectReply(body);
+      const analysis = analysisReply(body);
+      if (analysis) return analysis;
+      return completion('该方法见原文片段 [E1.1]。');
+    },
+  });
+  runtime.settingsSet({ baseUrl: model.baseUrl, model: model.model });
+  runtime.keySet(model.apiKey);
+
+  const first = runtime.start({ question: '量子纠错的方法是什么' });
+  const done = await waitFor(runtime, first.id, 'completed');
+  assert.equal(seen.paperId, paper.arxiv_id);
+  assert.ok(seen.chunkCount >= 1);
+  assert.equal(seen.hasSignal, true);
+  const ev = done.evidence[0];
+  assert.equal(ev.location, 'full_text');
+  assert.equal(ev.fulltextStatus, 'done');
+  assert.equal(ev.passages.length, 1);
+  assert.equal(ev.passages[0].page, 2);
+  assert.ok(ev.passages[0].text.length <= 90);
+
+  mode = 'throw';
+  const second = runtime.start({ question: '量子纠错有哪些指标' });
+  const fallback1 = await waitFor(runtime, second.id, 'completed');
+  assert.equal(fallback1.evidence[0].fulltextStatus, 'done');
+  assert.ok(fallback1.evidence[0].passages.length >= 1, '混合检索异常时应回退 BM25 选片段');
+  assert.equal(fallback1.evidence[0].passages[0].page, 2);
+
+  mode = 'null';
+  const third = runtime.start({ question: '量子纠错还有什么局限' });
+  const fallback2 = await waitFor(runtime, third.id, 'completed');
+  assert.equal(fallback2.evidence[0].fulltextStatus, 'done');
+  assert.ok(fallback2.evidence[0].passages.length >= 1);
 });

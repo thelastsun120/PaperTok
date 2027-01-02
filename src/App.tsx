@@ -7,12 +7,13 @@ import SearchPage from './pages/SearchPage';
 import LibraryPage from './pages/LibraryPage';
 import DownloadsPage from './pages/DownloadsPage';
 import ResearchPage from './pages/ResearchPage';
+import AgentPage from './pages/AgentPage';
 import SettingsPage from './pages/SettingsPage';
 import DownloadTray from './components/DownloadTray';
 import Icon, { type IconName } from './components/Icon';
 import { readInitialTheme, type Theme } from './theme';
 
-type Tab = 'feed' | 'explore' | 'search' | 'library' | 'downloads' | 'research' | 'settings';
+type Tab = 'feed' | 'explore' | 'search' | 'library' | 'downloads' | 'agent' | 'research' | 'settings';
 
 const NAV_ITEMS: { id: Tab; label: string; icon: IconName; separate?: boolean }[] = [
   { id: 'feed', label: '发现', icon: 'home' },
@@ -20,13 +21,14 @@ const NAV_ITEMS: { id: Tab; label: string; icon: IconName; separate?: boolean }[
   { id: 'search', label: '检索', icon: 'search' },
   { id: 'library', label: '收藏', icon: 'star' },
   { id: 'downloads', label: '下载', icon: 'download' },
+  { id: 'agent', label: '知识 Agent', icon: 'layers' },
   { id: 'research', label: '研究助手', icon: 'sparkles' },
   { id: 'settings', label: '设置', icon: 'settings', separate: true },
 ];
 
 function initialTab(): Tab {
   const h = (window.location.hash || '').replace('#', '');
-  return h === 'explore' || h === 'search' || h === 'library' || h === 'downloads' || h === 'research' || h === 'settings' ? h : 'feed';
+  return h === 'explore' || h === 'search' || h === 'library' || h === 'downloads' || h === 'agent' || h === 'research' || h === 'settings' ? h : 'feed';
 }
 
 export default function App() {
@@ -121,9 +123,9 @@ export default function App() {
   return (
     <div className={`app app-tab-${tab}`}>
       <header className="topbar">
-        <button type="button" className="brand brand-btn" onClick={() => setTab('feed')} title="返回发现页" aria-label="PaperTok 返回发现页">
+        <button type="button" className="brand brand-btn" onClick={() => setTab('feed')} title="返回发现页" aria-label="Ariadne 返回发现页">
           <span className="dot" />
-          <span className="brand-word">PaperTok</span>
+          <span className="brand-word">Ariadne</span>
           <small>本地论文工作台</small>
         </button>
         <nav className="nav" aria-label="主导航">
@@ -204,6 +206,9 @@ export default function App() {
       <div className="tab-pane" style={{ display: tab === 'downloads' ? 'contents' : 'none' }}>
         <DownloadsPage toast={showToast} active={tab === 'downloads'} />
       </div>
+      <div className="tab-pane" style={{ display: tab === 'agent' ? 'contents' : 'none' }}>
+        <AgentPage active={tab === 'agent'} />
+      </div>
       <div className="tab-pane" style={{ display: tab === 'research' ? 'contents' : 'none' }}>
         <ResearchPage active={tab === 'research'} onSettings={() => setTab('settings')} />
       </div>
@@ -212,7 +217,7 @@ export default function App() {
       </div>
 
       {/* 下载/研究助手/设置页有底部操作区或长表单，隐藏悬浮托盘避免遮挡；导航徽标仍显示活动下载数 */}
-      <DownloadTray hidden={tab === 'downloads' || tab === 'research' || tab === 'settings'} onOpen={() => setTab('downloads')} />
+      <DownloadTray hidden={tab === 'downloads' || tab === 'research' || tab === 'settings' || tab === 'agent'} onOpen={() => setTab('downloads')} />
 
       <div className={`toast ${toast ? `show ${toast.kind === 'ok' ? '' : toast.kind}` : ''}`}>
         {toast && <span key={toast.id} className="toast-msg" role={toast.kind === 'err' ? 'alert' : 'status'} aria-live={toast.kind === 'err' ? 'assertive' : 'polite'}>{toast.msg}</span>}

@@ -91,11 +91,12 @@ export function chunkPages(pages, { maxChars = FULLTEXT_CHUNK_CHARS, overlap = F
   return chunks;
 }
 
-// 片段级检索：以论文标题、规划检索词与研究问题为查询，用 BM25 排序选出最相关片段
-export function selectPassages(chunks, queryText, { limit = FULLTEXT_PASSAGE_LIMIT } = {}) {
+// 片段级 BM25 打分：返回正分片段（按分数降序，含词项集合，供混合检索的 RRF 融合与去重使用）
+export function rankPassages(chunks, queryText) {
   const list = (chunks || []).filter((chunk) => chunk && chunk.text);
-  if (!list.length || limit <= 0) return [];
-  const queryTerms = [...new Set(tokenize(queryText))].slice(0, FULLTEXT_QUERY_TERMS);
+  if (!list.length) return [];
+  const queryTerms = [...new Set(tokenize(queryText || ''))].slice(0, FULLTEXT_QUERY_TERMS);
+  if (!queryTerms.length) return [];
   const docs = list.map((chunk) => {
     const tokens = tokenize(chunk.text);
     const tf = new Map();
@@ -124,26 +125,35 @@ export function selectPassages(chunks, queryText, { limit = FULLTEXT_PASSAGE_LIM
   });
   // 零分（没有任何查询词命中）不入选：全部无匹配时返回空，让调用方回退摘要证据
   const positive = scored.filter((item) => item.score > 1e-9);
-  if (!positive.length) return [];
   positive.sort((a, b2) => b2.score - a.score || a.chunk.id - b2.chunk.id);
+  return positive;
+}
 
+function termJaccard(setA, setB) {
+  if (!setA || !setB || !setA.size || !setB.size) return 0;
+  let inter = 0;
+  for (const term of setA) if (setB.has(term)) inter += 1;
+  return inter / (setA.size + setB.size - inter);
+}
+
+// 片段级检索：以论文标题、规划检索词与研究问题为查询，用 BM25 排序选出最相关片段
+export function selectPassages(chunks, queryText, { limit = FULLTEXT_PASSAGE_LIMIT } = {}) {
+  if (!limit || limit <= 0) return [];
+  const positive = rankPassages(chunks, queryText);
+  if (!positive.length) return [];
   // 选取：同页相邻块共享重叠文本，只保留得分更高者；与已选片段词项 Jaccard >= 0.8 的近重复块跳过
-  const jaccard = (setA, setB) => {
-    if (!setA.size || !setB.size) return 0;
-    let inter = 0;
-    for (const term of setA) if (setB.has(term)) inter += 1;
-    return inter / (setA.size + setB.size - inter);
-  };
   const chosen = [];
   for (const item of positive) {
     if (chosen.length >= limit) break;
     if (chosen.some((pick) => pick.chunk.page === item.chunk.page && Math.abs(pick.chunk.id - item.chunk.id) <= 1)) continue;
-    if (chosen.some((pick) => jaccard(pick.termSet, item.termSet) >= 0.8)) continue;
+    if (chosen.some((pick) => termJaccard(pick.termSet, item.termSet) >= 0.8)) continue;
     chosen.push(item);
   }
   chosen.sort((a, b2) => a.chunk.id - b2.chunk.id);
   return chosen.map((item) => ({ id: item.chunk.id, page: item.chunk.page, text: item.chunk.text }));
 }
+
+export { termJaccard };
 
 // 全文加载器：优先读本地 JSON 文本缓存与 PDF 缓存，缺失时按最小间隔下载并解析
 export function createFullTextLoader({ cacheDir, fetchPdf, minIntervalMs = 1200, now = () => Date.now(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {

@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 import * as core from './core.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_NAME = 'Ariadne';
+// 统一开发与打包后的应用名（决定 userData 目录），避免数据目录因启动方式不同而漂移
+app.setName(APP_NAME);
 const isSmoke = process.argv.includes('--smoke');
 const isMac = process.platform === 'darwin';
 // 隐藏系统标题栏：Windows/Linux 保留原生窗口按钮（主题色覆盖层），macOS 使用 hiddenInset 保留红绿灯
@@ -122,7 +125,7 @@ function createWindow() {
     backgroundColor: '#ECEEE5',
     show: !isSmoke,
     autoHideMenuBar: true,
-    title: 'PaperTok · arXiv 论文速览',
+    title: 'Ariadne · arXiv 论文速览',
     ...titleBarOptions(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -151,9 +154,23 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  preferencesFile = path.join(app.getPath('userData'), 'papertok-desktop.json');
+  preferencesFile = path.join(app.getPath('userData'), 'ariadne-desktop.json');
+  // 更名兼容：首次以 Ariadne 启动时继承旧版 PaperTok 的桌面配置（数据目录覆盖、加密 API Key 等）
+  if (!fs.existsSync(preferencesFile)) {
+    const legacyPrefs = [
+      path.join(app.getPath('appData'), 'arxiv-desktop', 'papertok-desktop.json'),
+      path.join(app.getPath('appData'), 'PaperTok · arXiv 论文速览', 'papertok-desktop.json'),
+      path.join(app.getPath('appData'), 'ariadne', 'papertok-desktop.json'),
+    ].find((file) => file !== preferencesFile && fs.existsSync(file));
+    if (legacyPrefs) {
+      try {
+        fs.mkdirSync(path.dirname(preferencesFile), { recursive: true });
+        fs.copyFileSync(legacyPrefs, preferencesFile);
+      } catch (error) { console.error('[settings] unable to migrate legacy preferences', error.message); }
+    }
+  }
   desktopPreferences = readDesktopPreferences();
-  const dataDir = process.env.PAPERTOK_DATA || desktopPreferences.dataDir || path.join(process.cwd(), 'data');
+  const dataDir = process.env.ARIADNE_DATA || process.env.PAPERTOK_DATA || desktopPreferences.dataDir || path.join(process.cwd(), 'data');
   await core.init(dataDir);
   if (await safeStorage.isAsyncEncryptionAvailable()) {
     const decryptedKeys = {};
@@ -249,7 +266,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('pick-data-directory', async () => {
     const current = core.getDataDirectory();
     const res = await dialog.showOpenDialog(win || undefined, {
-      title: '选择 PaperTok 数据目录', defaultPath: current,
+      title: '选择 Ariadne 数据目录', defaultPath: current,
       properties: ['openDirectory', 'createDirectory'], buttonLabel: '选择此文件夹',
     });
     return res.canceled || !res.filePaths.length ? null : res.filePaths[0];
@@ -275,12 +292,15 @@ app.whenReady().then(async () => {
       await openTab('研究助手');
       const research = !!document.querySelector('.research-composer textarea')?.getClientRects().length
         && !!document.querySelector('.research-chat-list')?.getClientRects().length;
+      await openTab('知识 Agent');
+      const agent = !!document.querySelector('.agent-composer textarea')?.getClientRects().length
+        && !!document.querySelector('.agent-sidebar')?.getClientRects().length;
       await openTab('设置');
       const model = !!document.querySelector('.settings-form input[type=password]')?.getClientRects().length;
       [...document.querySelectorAll('.settings-menu button')].find((button) => button.textContent === '数据存储').click();
       await new Promise(requestAnimationFrame);
       const storage = document.body.innerText.includes('PDF 下载目录');
-      return { research, model, storage };
+      return { research, agent, model, storage };
     })()`);
     if (!Object.values(navigation).every(Boolean)) errors.push(`settings/research navigation: ${JSON.stringify(navigation)}`);
     info.navigation = navigation;

@@ -822,7 +822,7 @@ export default function ResearchPage({ active, onSettings }: { active: boolean; 
               <div className="research-user-message" ref={latestTurn}>{task.question}</div>
               {renderTurnRefs(task)}
               <div className="research-assistant-message">
-                <div className="assistant-heading"><span className="assistant-glyph">P</span><span>PaperTok 研究助手</span><span className="research-source-tag">{task.source === 'local' ? '本地论文库' : 'arXiv'} · {task.model?.model}</span></div>
+                <div className="assistant-heading"><span className="assistant-glyph">A</span><span>Ariadne 研究助手</span><span className="research-source-tag">{task.source === 'local' ? '本地论文库' : 'arXiv'} · {task.model?.model}</span></div>
                 {task.status === 'completed' && task.report
                   ? <Disclosure className="research-events-history research-run-history" summary={<><strong>执行过程</strong><span className="research-run-metrics">{task.queries.length} 组检索 · {task.papers.length} 篇候选 · {task.evidence.length} 篇证据</span><small>完成于 {formatTime(task.updatedAt)}</small></>}>
                     {renderEventList(task.events, false)}

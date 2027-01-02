@@ -429,3 +429,187 @@ export type FeedFilter =
 
 export type ToastKind = 'ok' | 'warn' | 'err';
 export type ToastFn = (msg: string, kind?: ToastKind) => void;
+
+export interface EmbeddingModelOption {
+  id: string;
+  label: string;
+  note: string;
+  sizeMB: number;
+  dim: number;
+  multilingual: boolean;
+}
+
+export interface EmbeddingConfigView {
+  mode: 'off' | 'local';
+  model: string;
+}
+
+export interface EmbeddingStatus {
+  config: EmbeddingConfigView;
+  models: EmbeddingModelOption[];
+  available: boolean;
+  modelCached: boolean;
+  modelLoaded: boolean;
+  downloading: { active: boolean; file: string; percent: number };
+  vectorStore: { kind: string; error: string };
+  counts: { papers: number; chunks: number; libraryPapers: number };
+  index: { running: boolean; processed: number; failed: number; queued: number; total: number; lastError: string; updatedAt: number };
+  error: string;
+}
+
+// ---------------------------------------------------------------- 知识 Agent（LangGraph）
+export type AgentMode = 'auto' | 'qa' | 'doc' | 'research';
+export type AgentRoute = 'qa' | 'doc' | 'research';
+export type AgentRunStatus = 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
+
+export interface AgentCitationPassage {
+  id: number;
+  page: number;
+  text: string;
+}
+
+export interface AgentCitation {
+  id: string;
+  paperId: string;
+  title: string;
+  published?: string;
+  location: 'abstract' | 'full_text' | string;
+  text: string;
+  reason?: string;
+  passages?: AgentCitationPassage[];
+  pageCount?: number;
+  fulltextStatus?: string;
+  fulltextError?: string;
+}
+
+export interface AgentCitationsCheck {
+  total: number;
+  valid: number;
+  invalid: string[];
+  grounded: boolean;
+  hasEvidence: boolean;
+}
+
+export interface AgentMemoryProposal {
+  namespace: 'preference' | 'semantic' | 'episodic';
+  key: string;
+  content: string;
+  tags?: string[];
+  importance?: number;
+}
+
+export interface AgentWrittenMemory {
+  id: string;
+  namespace: string;
+  key: string;
+  content: string;
+  action: string;
+}
+
+export interface AgentRunMemory {
+  proposals: AgentMemoryProposal[];
+  approved: boolean;
+  note: string;
+  written: AgentWrittenMemory[];
+}
+
+export interface AgentInterruptPayload {
+  type: 'approve_research' | 'approve_memory' | string;
+  title: string;
+  message: string;
+  details?: Record<string, unknown>;
+  items?: AgentMemoryProposal[];
+}
+
+export interface AgentDecision {
+  approved: boolean;
+  note?: string;
+  items?: AgentMemoryProposal[];
+}
+
+export interface AgentRun {
+  id: string;
+  threadId: string;
+  seq: number;
+  question: string;
+  mode: AgentMode;
+  route: AgentRoute | '' | string;
+  routeReason: string;
+  status: AgentRunStatus;
+  currentNode: string;
+  answer: string;
+  error: string;
+  declined: boolean;
+  model: string;
+  referencedPaperIds: string[];
+  interrupt: AgentInterruptPayload | null;
+  decision: AgentDecision | null;
+  citations: AgentCitation[];
+  citationsCheck: AgentCitationsCheck | null;
+  memory: AgentRunMemory | null;
+  traceId: string;
+  tokensIn: number;
+  tokensOut: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentThreadSummary {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  runCount: number;
+  lastQuestion: string;
+  lastStatus: string;
+}
+
+export interface AgentThreadDetail {
+  thread: { id: string; title: string; createdAt: number; updatedAt: number };
+  runs: AgentRun[];
+  pendingRunId: string | null;
+}
+
+export interface AgentSpan {
+  seq: number;
+  runId: string;
+  node: string;
+  kind: string;
+  name: string;
+  status: string;
+  startedAt: number;
+  endedAt: number;
+  durationMs: number;
+  tokensIn: number;
+  tokensOut: number;
+  detail: Record<string, unknown>;
+  prevHash: string;
+  hash: string;
+}
+
+export interface AgentTraceResult {
+  run: AgentRun;
+  spans: AgentSpan[];
+  verification: { valid: boolean; count: number; brokenAt: number | null; algorithm: string };
+}
+
+export interface AgentMemoryItem {
+  id: string;
+  namespace: string;
+  key: string;
+  content: string;
+  tags: string[];
+  source: string;
+  sourceRunId: string;
+  importance: number;
+  createdAt: number;
+  updatedAt: number;
+  lastNameAccessedAt?: number;
+  accessCount: number;
+}
+
+export interface AgentMemoryList {
+  items: AgentMemoryItem[];
+  stats: Record<string, number>;
+  namespaces: string[];
+}

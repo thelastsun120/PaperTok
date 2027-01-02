@@ -1,5 +1,5 @@
 // 统一调用层：Electron 下走 preload 暴露的 IPC，浏览器预览下走本地 /api/core
-import type { CacheMeta, ResearchAttachment, ResearchLibraryPaper, ResearchModel, ResearchModelList, ResearchTask, ResearchTaskSummary, ResearchProject, ResearchSettings } from './types';
+import type { CacheMeta, EmbeddingConfigView, EmbeddingStatus, ResearchAttachment, ResearchLibraryPaper, ResearchModel, ResearchModelList, ResearchTask, ResearchTaskSummary, ResearchProject, ResearchSettings, AgentDecision, AgentMemoryItem, AgentMemoryList, AgentMode, AgentRun, AgentThreadDetail, AgentThreadSummary, AgentTraceResult } from './types';
 
 interface Bridge {
   platform?: string;
@@ -17,20 +17,20 @@ interface Bridge {
 }
 
 // Electron 环境标记（隐藏系统标题栏后用于拖拽区/窗口按钮避让样式）
-if ((window as unknown as { papertok?: Bridge }).papertok?.invoke) {
+if ((window as unknown as { ariadne?: Bridge }).ariadne?.invoke) {
   document.documentElement.dataset.electron = '1';
-  document.documentElement.dataset.platform = (window as unknown as { papertok?: Bridge }).papertok?.platform || '';
+  document.documentElement.dataset.platform = (window as unknown as { ariadne?: Bridge }).ariadne?.platform || '';
 }
 
 // 同步窗口按钮覆盖层配色（非 Electron 预览环境为空操作）
 export function setTitleBarTheme(theme: 'light' | 'dark'): void {
-  const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+  const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
   if (bridge?.setTitleBarTheme) bridge.setTitleBarTheme(theme).catch(() => {});
 }
 
 export async function call<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
-  const w = window as unknown as { papertok?: Bridge };
-  if (w.papertok?.invoke) return w.papertok.invoke<T>(method, args);
+  const w = window as unknown as { ariadne?: Bridge };
+  if (w.ariadne?.invoke) return w.ariadne.invoke<T>(method, args);
   const res = await fetch('/api/core', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -57,13 +57,13 @@ export const researchApi = {
   settings: () => call<ResearchSettings>('researchSettingsGet'),
   saveSettings: (settings: Pick<ResearchSettings, 'baseUrl' | 'model'>) => call<ResearchSettings>('researchSettingsSet', settings),
   saveConfig: (config: Pick<ResearchSettings, 'baseUrl' | 'model'> & { apiKey?: string }) => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     return bridge?.saveResearchConfig
       ? bridge.saveResearchConfig(config)
       : call<ResearchSettings>('researchSettingsSet', config);
   },
   saveKey: (key: string) => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     return bridge?.saveResearchApiKey ? bridge.saveResearchApiKey(key) : fetch('/api/core', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ method: 'researchKeySet', args: [key] }),
@@ -75,11 +75,11 @@ export const researchApi = {
   },
   models: () => call<ResearchModelList>('researchModelList'),
   saveModel: (config: { id?: string; name: string; baseUrl: string; model: string; apiKey?: string; activate?: boolean }) => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     return bridge?.saveModelProfile ? bridge.saveModelProfile(config) : call<ResearchModelList>('researchModelSave', config);
   },
   removeModel: (id: string) => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     return bridge?.removeModelProfile ? bridge.removeModelProfile(id) : call<ResearchModelList>('researchModelRemove', id);
   },
   activateModel: (id: string) => call<ResearchModelList>('researchModelActivate', id),
@@ -91,7 +91,7 @@ export const researchApi = {
   deleteConversation: (id: string) => call<{ ok: boolean; deleted: number }>('researchConversationDelete', id),
   moveConversation: (id: string, projectId: string) => call<ResearchTask>('researchConversationMove', { id, projectId }),
   pickFiles: async (): Promise<string[]> => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     if (bridge?.pickResearchFiles) return bridge.pickResearchFiles();
     const input = window.prompt('输入要引用的文件绝对路径（每行一个，最多 5 个）：', '');
     if (!input) return [];
@@ -99,8 +99,11 @@ export const researchApi = {
   },
   readFiles: (paths: string[]) => call<{ items: ResearchAttachment[]; errors: string[] }>('researchReadFiles', paths),
   libraryPapers: (query: string) => call<ResearchLibraryPaper[]>('researchLibraryPapers', { query, limit: 40 }),
+  embeddingStatus: () => call<EmbeddingStatus>('embeddingsStatus'),
+  configureEmbedding: (patch: Partial<EmbeddingConfigView>) => call<EmbeddingConfigView>('embeddingsConfigure', patch),
+  downloadEmbeddingModel: () => call<EmbeddingStatus>('embeddingsDownloadModel'),
   exportOutput: async (filename: string, content: string): Promise<{ path: string } | null> => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     if (bridge?.exportResearchOutput) return bridge.exportResearchOutput({ filename, content });
     const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -114,14 +117,37 @@ export const researchApi = {
     return { path: filename };
   },
   pickDataDirectory: async () => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     return bridge?.pickDataDirectory?.() || null;
   },
   setDataDirectory: async (dir: string) => {
-    const bridge = (window as unknown as { papertok?: Bridge }).papertok;
+    const bridge = (window as unknown as { ariadne?: Bridge }).ariadne;
     if (!bridge?.setDataDirectory) throw new Error('请在桌面版更改数据目录');
     return bridge.setDataDirectory(dir);
   },
+};
+
+// 知识 Agent（LangGraph）接口
+export const agentApi = {
+  threads: () => call<AgentThreadSummary[]>('agentThreads'),
+  thread: (id: string) => call<AgentThreadDetail>('agentThread', id),
+  start: (payload: { question: string; threadId?: string; mode?: AgentMode; referencedPaperIds?: string[] }) =>
+    call<{ threadId: string; runId: string }>('agentStart', payload),
+  resume: (payload: { runId: string; decision: AgentDecision }) =>
+    call<{ ok: boolean; runId: string; threadId: string }>('agentResume', payload),
+  rewind: (payload: { runId: string }) =>
+    call<{ ok: boolean; threadId: string; removedRuns: number; firstSeq: number }>('agentRewind', payload),
+  rerun: (payload: { runId: string; question?: string }) =>
+    call<{ threadId: string; runId: string }>('agentRerun', payload),
+  cancel: (runId: string) => call<{ run: AgentRun }>('agentCancel', runId),
+  renameThread: (payload: { id: string; title: string }) => call<{ id: string; title: string; updatedAt: number }>('agentThreadRename', payload),
+  deleteThread: (id: string) => call<{ ok: boolean; deletedRuns: number }>('agentThreadDelete', id),
+  trace: (runId: string) => call<AgentTraceResult>('agentTrace', runId),
+  auditExport: (runId: string) => call<{ filename: string; content: string; verification: AgentTraceResult['verification'] }>('agentAuditExport', runId),
+  memories: (args: { namespace?: string; query?: string } = {}) => call<AgentMemoryList>('agentMemories', args),
+  saveMemory: (payload: { namespace?: string; content: string; tags?: string[]; importance?: number; key?: string }) =>
+    call<{ memory: AgentMemoryItem; action: string; stats: Record<string, number> }>('agentMemorySave', payload),
+  deleteMemory: (id: string) => call<{ ok: boolean; deleted: number; stats: Record<string, number> }>('agentMemoryDelete', id),
 };
 
 // 行为埋点（推荐系统的反馈信号）：失败静默，不阻塞交互
@@ -150,8 +176,8 @@ export function cacheBadgeText(c?: CacheMeta | null): string {
 
 // 选择文件夹：Electron 弹系统对话框；预览模式退化为输入绝对路径
 export async function pickDirectory(currentDir: string): Promise<string | null> {
-  const w = window as unknown as { papertok?: Bridge };
-  if (w.papertok?.pickDirectory) return w.papertok.pickDirectory();
+  const w = window as unknown as { ariadne?: Bridge };
+  if (w.ariadne?.pickDirectory) return w.ariadne.pickDirectory();
   const input = window.prompt('输入 PDF 下载目录的绝对路径（留空取消）：', currentDir || '');
   if (input === null) return null;
   const trimmed = input.trim();

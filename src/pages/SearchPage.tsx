@@ -162,7 +162,6 @@ export default function SearchPage({ toast, onLibraryChanged, request, onPickVen
         <div>
           <div className="page-eyebrow">arXiv 检索与本地缓存</div>
           <h1>检索论文</h1>
-          <p>优先读取本地检索缓存；未命中或点击「在线更新」时从 arXiv 拉取最新结果。</p>
         </div>
       </header>
 

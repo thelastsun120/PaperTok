@@ -1,7 +1,7 @@
 // 预加载脚本：仅暴露受控通道（contextIsolation 开启，渲染进程拿不到 Node）
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('papertok', {
+contextBridge.exposeInMainWorld('ariadne', {
   platform: process.platform,
   invoke: (method, args) => ipcRenderer.invoke('core', method, args),
   pickDirectory: () => ipcRenderer.invoke('pick-directory'),

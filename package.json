@@ -1,9 +1,9 @@
 {
-  "name": "arxiv-desktop",
+  "name": "ariadne",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "arXiv 论文助手 · Electron + React + TypeScript 桌面版（模仿 Codex 桌面端技术栈）",
+  "description": "Ariadne · 本地优先的 arXiv 论文发现、研究与知识 Agent 桌面工作台",
   "main": "electron/main.js",
   "scripts": {
     "build": "vite build",
@@ -16,12 +16,18 @@
     "dist": "electron-builder"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.4.0",
+    "@langchain/core": "^1.5.7",
+    "@langchain/langgraph": "^1.8.2",
+    "@langchain/langgraph-checkpoint": "^1.2.3",
     "fast-xml-parser": "^5.12.1",
     "katex": "^0.16.47",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "sqlite-vec": "^0.1.9",
     "undici": "^8.14.1",
-    "unpdf": "^3.1.0"
+    "unpdf": "^3.1.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/katex": "^0.16.8",
@@ -34,9 +40,9 @@
     "vite": "^8.4.4"
   },
   "build": {
-    "appId": "com.papertok.app",
-    "productName": "PaperTok · arXiv 论文速览",
-    "copyright": "Copyright © 2026 PaperTok",
+    "appId": "com.ariadne.app",
+    "productName": "Ariadne",
+    "copyright": "Copyright © 2026 Ariadne",
     "directories": {
       "app": ".",
       "output": "release"
@@ -64,7 +70,7 @@
           ]
         }
       ],
-      "artifactName": "PaperTok-Setup-${version}.${ext}"
+      "artifactName": "Ariadne-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -72,10 +78,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "PaperTok · arXiv 论文速览"
+      "shortcutName": "Ariadne"
     },
     "portable": {
-      "artifactName": "PaperTok-Portable-${version}.${ext}"
+      "artifactName": "Ariadne-Portable-${version}.${ext}"
     },
     "mac": {
       "target": [
@@ -87,7 +93,7 @@
           ]
         }
       ],
-      "artifactName": "PaperTok-${version}-${arch}.${ext}"
+      "artifactName": "Ariadne-${version}-${arch}.${ext}"
     },
     "linux": {
       "target": [
@@ -104,7 +110,13 @@
           ]
         }
       ],
-      "artifactName": "PaperTok-${version}-${arch}.${ext}"
-    }
+      "artifactName": "Ariadne-${version}-${arch}.${ext}"
+    },
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**",
+      "node_modules/@huggingface/transformers/**",
+      "node_modules/sqlite-vec/**",
+      "node_modules/sqlite-vec-*/**"
+    ]
   }
 }

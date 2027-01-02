@@ -12,10 +12,12 @@ import { openStorage } from './storage.js';
 import * as research from './research.js';
 import * as attachMod from './attach.js';
 import * as fulltextMod from './fulltext.js';
+import { createSemanticService } from './semantic.js';
+import { createAgentRuntime } from './agent/runtime.js';
 import { fetchFeedPages, mergeFeedPapers } from './feed-sync.js';
 
 const API_URL = 'https://export.arxiv.org/api/query';
-const UA = 'PaperTok/0.1 (academic research; contact: you@example.com)';
+const UA = 'Ariadne/0.1 (academic research; contact: you@example.com)';
 const MIN_API_INTERVAL = 3000;
 const HOT_TERMS = ['large language model', 'llm', 'agent', 'agents', 'diffusion', 'multimodal',
   'reasoning', 'retrieval-augmented', 'rag', 'transformer', 'vision-language', 'alignment',
@@ -137,6 +139,8 @@ const VALID_SORT = new Set(['relevance', 'submittedDate', 'lastUpdatedDate']);
 // ---------------------------------------------------------------- 状态
 let dataDir = '';
 let storage = null;
+let semantic = null;
+let agent = null;
 let store = { favorites: {}, folders: {}, history: [], downloads: {}, settings: {}, custom: { areas: [], authors: [] } };
 const state = { lastApi: 0, queue: [], downloading: false, progress: {}, insightCache: null };
 
@@ -167,10 +171,14 @@ function saveStore() {
 }
 
 export function init(dir) {
+  if (agent) { try { agent.dispose(); } catch { /* ignore */ } agent = null; }
+  if (semantic) { semantic.dispose(); semantic = null; }
   if (storage) cacheMod.flushNow();
   dataDir = dir;
   fs.mkdirSync(dataDir, { recursive: true });
   storage = openStorage(dataDir);
+  // 语义检索：本地嵌入 + SQLite 向量库 + 混合检索（默认关闭；不可用时自动退回 BM25）
+  semantic = createSemanticService({ storage, dataDir, fulltextCacheDir: path.join(dataDir, 'fulltext') });
   // 研究全文：arXiv PDF 下载 → 缓存到 data/fulltext → 按页解析文本；失败由研究任务回退摘要证据
   const fullTextLoader = fulltextMod.createFullTextLoader({
     cacheDir: path.join(dataDir, 'fulltext'),
@@ -197,15 +205,57 @@ export function init(dir) {
       return Buffer.from(bytes);
     },
   });
-  research.initResearch({ db: storage, postJson, search: async (query, source) => {
+  // 研究助手与知识 Agent 共用的检索/取证能力（arXiv 检索、本地混合召回、全文加载、片段取证）
+  const searchForResearch = async (query, source) => {
     // arXiv 渠道按提交时间倒序拉取最新匹配论文，再由大模型做语义筛选；关闭本地模糊重排以保留时间顺序
     if (source === 'arxiv') return (await search({ query, field: 'all', max: 12, sortBy: 'submittedDate', fuzzy: false, priority: 'normal' })).items;
     cacheMod.flushNow();
-    return storage.searchResearchPapers(query, 12);
-  }, getPapers: (ids) => {
+    const base = storage.searchResearchPapers(query, 20);
+    // 本地库候选：BM25 与摘要向量 Top20 做 RRF 融合；语义检索关闭时退回纯 BM25
+    return semantic ? semantic.hybridPaperSearch(query, base, 12) : base.slice(0, 12);
+  };
+  const getPapersForResearch = (ids) => {
     cacheMod.flushNow();
     return (Array.isArray(ids) ? ids : []).map((id) => cacheMod.getPaper(id)).filter(Boolean);
-  }, loadFullText: (paper) => (fullTextOverride ? fullTextOverride(paper) : fullTextLoader(paper)) });
+  };
+  const loadFullTextForResearch = (paper) => (fullTextOverride ? fullTextOverride(paper) : fullTextLoader(paper));
+  const pickPassagesForResearch = (ctx) => (semantic ? semantic.pickPassages(ctx) : null);
+  research.initResearch({ db: storage, postJson, search: searchForResearch, getPapers: getPapersForResearch,
+    loadFullText: loadFullTextForResearch, pickPassages: pickPassagesForResearch });
+  // 知识 Agent（LangGraph）：开放式路由 + 嵌套子图 + HITL + 长期记忆 + 哈希链审计
+  agent = createAgentRuntime({
+    storage,
+    postJson,
+    fulltextCacheDir: path.join(dataDir, 'fulltext'),
+    resolveModel: () => research.getResearchModelConfig(),
+    search: searchForResearch,
+    getPapers: getPapersForResearch,
+    loadFullText: loadFullTextForResearch,
+    pickPassages: pickPassagesForResearch,
+    searchLocal: async (query, limit = 8) => {
+      cacheMod.flushNow();
+      const max = Math.max(1, Math.min(Number(limit) || 8, 20));
+      const base = storage.searchResearchPapers(query, 20);
+      const list = semantic ? await semantic.hybridPaperSearch(query, base, 12) : base.slice(0, 12);
+      const byId = new Map(list.map((paper) => [paper.arxiv_id || paper.id, paper]));
+      // FTS/向量覆盖不足时，用标题-作者-摘要子串匹配兜底（中文问题、长问句更稳）
+      if (byId.size < max) {
+        const terms = String(query || '').toLowerCase().split(/\s+/).map((term) => term.trim()).filter(Boolean).slice(0, 8);
+        if (terms.length) {
+          for (const paper of cacheMod.listPapers()) {
+            const id = paper.arxiv_id || paper.id;
+            if (!id || byId.has(id)) continue;
+            const haystack = `${paper.title || ''} ${(paper.authors || []).join(' ')} ${paper.abstract || ''}`.toLowerCase();
+            if (terms.every((term) => haystack.includes(term))) {
+              byId.set(id, paper);
+              if (byId.size >= max) break;
+            }
+          }
+        }
+      }
+      return [...byId.values()].slice(0, max);
+    },
+  });
   loadStore();
   // 推荐模块：初始化共现图（从已保存的论文特征重建）
   recommender.initRecommend({
@@ -230,6 +280,8 @@ export function init(dir) {
     }
   }
   processDownloads();
+  // 已开启语义检索时：后台预热已缓存模型并增量补齐索引（不阻塞启动）
+  semantic?.init();
 }
 
 // ---------------------------------------------------------------- 网络（系统代理 / 环境代理 / 直连 多线路自动回退）
@@ -1942,7 +1994,7 @@ export function setDownloadDir(dir) {
   const abs = path.resolve(raw);
   try {
     fs.mkdirSync(abs, { recursive: true });
-    const probe = path.join(abs, `.papertok-write-test-${process.pid}`);
+    const probe = path.join(abs, `.ariadne-write-test-${process.pid}`);
     fs.writeFileSync(probe, 'ok');
     fs.unlinkSync(probe);
   } catch (err) {
@@ -2065,9 +2117,9 @@ export function flushCacheNow() {
 }
 
 export function changeDataDirectory(target, saveLocation = () => {}) {
-  if (process.env.PAPERTOK_DATA) throw new Error('当前数据目录由 PAPERTOK_DATA 固定');
-  if (research.isResearchBusy() || cacheMod.isCacheBusy() || state.downloading || state.queue.length || activeCatalogRefreshes || activeDispatches) {
-    throw new Error('请等待研究、下载及其他后台操作结束后再迁移数据目录');
+  if (process.env.ARIADNE_DATA || process.env.PAPERTOK_DATA) throw new Error('当前数据目录由 ARIADNE_DATA 环境变量固定');
+  if (research.isResearchBusy() || cacheMod.isCacheBusy() || state.downloading || state.queue.length || activeCatalogRefreshes || activeDispatches || semantic?.isBusy() || agent?.isBusy()) {
+    throw new Error('请等待研究、下载及语义索引等后台操作结束后再迁移数据目录');
   }
   const requested = String(target || '').trim();
   if (!requested) throw new Error('请选择有效的数据目录');
@@ -2098,7 +2150,7 @@ export function changeDataDirectory(target, saveLocation = () => {}) {
   storage = null;
   let stage = '';
   try {
-    stage = `${next}.papertok-move-${randomUUID()}`;
+    stage = `${next}.ariadne-move-${randomUUID()}`;
     fs.cpSync(source, stage, { recursive: true, errorOnExist: true, force: false });
     if (fs.existsSync(next)) fs.rmdirSync(next);
     fs.renameSync(stage, next);
@@ -2177,8 +2229,8 @@ const HANDLERS = {
   getPwcStatus: () => getPwcStatus(),
   getCatalog: () => catalogMod.getCatalog(),
   syncCatalog: (args) => catalogMod.syncCatalog(args || {}),
-  search: (args) => search(args || {}),
-  saveFavorite: (args) => saveFavorite(args || {}),
+  search: (args) => { const result = search(args || {}); semantic?.scheduleSweep(4000); return result; },
+  saveFavorite: (args) => { const result = saveFavorite(args || {}); semantic?.scheduleSweep(); return result; },
   removeFavorite: (id) => removeFavorite(id),
   updateNote: (id, note) => updateNote(id, note),
   createFolder: (args) => createFolder(args || {}),
@@ -2195,7 +2247,7 @@ const HANDLERS = {
   resetDownloadDir: () => resetDownloadDir(),
   trackEvent: (evt) => recommender.trackEvent(evt || {}),
   getProfileSummary: () => recommender.getProfileSummary(),
-  updateFeed: (args) => updateFeed(args || {}),
+  updateFeed: (args) => { const result = updateFeed(args || {}); semantic?.scheduleSweep(4000); return result; },
   addCustomArea: (args) => addCustomArea(args || {}),
   removeCustomArea: (id) => removeCustomArea(id),
   addCustomAuthor: (args) => addCustomAuthor(args || {}),
@@ -2224,8 +2276,36 @@ const HANDLERS = {
   researchModelActivate: (id) => research.activateResearchModel(id),
   researchLibraryPapers: (args) => searchLibraryPapers(args || {}),
   researchReadFiles: (paths) => readResearchFiles(paths),
+  embeddingsStatus: () => requireSemantic().status(),
+  embeddingsConfigure: (args) => requireSemantic().saveConfig(args || {}),
+  embeddingsDownloadModel: () => requireSemantic().downloadModel(),
+  agentThreads: () => requireAgent().listThreads(),
+  agentThread: (id) => requireAgent().getThread(id),
+  agentStart: (args) => requireAgent().start(args || {}),
+  agentResume: (args) => requireAgent().resume(args || {}),
+  agentRewind: (args) => requireAgent().rewind(args || {}),
+  agentRerun: (args) => requireAgent().rerun(args || {}),
+  agentCancel: (id) => requireAgent().cancel(id),
+  agentThreadRename: (args) => requireAgent().renameThread(args || {}),
+  agentThreadDelete: (id) => requireAgent().deleteThread(id),
+  agentTrace: (runId) => requireAgent().getTrace(runId),
+  agentAuditExport: (runId) => requireAgent().auditExport(runId),
+  agentMemories: (args) => requireAgent().listMemories(args || {}),
+  agentMemorySave: (args) => requireAgent().saveMemory(args || {}),
+  agentMemoryDelete: (id) => requireAgent().deleteMemory(id),
   getDataDirectory: () => ({ dataDir: getDataDirectory() }),
 };
+
+function requireSemantic() {
+  if (!semantic) throw new Error('语义检索服务尚未初始化');
+  return semantic;
+}
+
+function requireAgent() {
+  if (!agent) throw new Error('知识 Agent 尚未初始化');
+  return agent;
+}
+
 export async function dispatch(method, args = []) {
   const fn = HANDLERS[method];
   if (!fn) throw new Error(`未知方法：${method}`);

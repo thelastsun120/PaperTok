@@ -7,6 +7,24 @@ import { tokenize } from './lexical.js';
 
 let current = null;
 
+const DB_FILE = 'ariadne.sqlite';
+const LEGACY_DB_FILE = 'papertok.sqlite';
+
+// 数据库路径。更名兼容：新库不存在而旧版 papertok.sqlite 存在时，复制旧库（含 WAL/SHM）为 ariadne.sqlite，
+// 旧文件保留作为备份；之后统一使用新文件名。
+function resolveDatabaseFile(dataDir) {
+  const dir = path.resolve(dataDir);
+  const target = path.join(dir, DB_FILE);
+  const legacy = path.join(dir, LEGACY_DB_FILE);
+  if (!fs.existsSync(target) && fs.existsSync(legacy)) {
+    for (const suffix of ['', '-wal', '-shm']) {
+      const source = legacy + suffix;
+      if (fs.existsSync(source)) fs.copyFileSync(source, target + suffix);
+    }
+  }
+  return target;
+}
+
 function readLegacy(file, fallback) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -19,8 +37,9 @@ function readLegacy(file, fallback) {
 export class SqliteStorage {
   constructor(dataDir) {
     fs.mkdirSync(dataDir, { recursive: true });
-    this.file = path.join(dataDir, 'papertok.sqlite');
-    this.db = new DatabaseSync(this.file);
+    this.file = resolveDatabaseFile(dataDir);
+    // allowExtension：sqlite-vec 需要在连接上加载本地扩展（加载失败时向量检索自动退回精确扫描）
+    this.db = new DatabaseSync(this.file, { allowExtension: true });
     this.snapshots = new Map();
     this.eventIds = new Set();
     try {
@@ -56,6 +75,88 @@ export class SqliteStorage {
           paper_id TEXT, type TEXT NOT NULL, occurred_at INTEGER NOT NULL, payload TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS behavior_paper_time ON behavior_events(paper_id, occurred_at);
+        CREATE TABLE IF NOT EXISTS embeddings (
+          id TEXT PRIMARY KEY,
+          model_id TEXT NOT NULL,
+          dim INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          paper_id TEXT NOT NULL,
+          chunk_id INTEGER,
+          page INTEGER,
+          content_hash TEXT NOT NULL,
+          vector BLOB NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS embeddings_scope ON embeddings(kind, model_id, paper_id);
+        CREATE TABLE IF NOT EXISTS agent_threads (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_runs (
+          id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          question TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'auto',
+          route TEXT NOT NULL DEFAULT '',
+          route_reason TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'running',
+          current_node TEXT NOT NULL DEFAULT '',
+          answer TEXT NOT NULL DEFAULT '',
+          error TEXT NOT NULL DEFAULT '',
+          declined INTEGER NOT NULL DEFAULT 0,
+          model TEXT NOT NULL DEFAULT '',
+          referenced_ids TEXT NOT NULL DEFAULT '[]',
+          interrupt TEXT NOT NULL DEFAULT '',
+          decision TEXT NOT NULL DEFAULT '',
+          citations TEXT NOT NULL DEFAULT '[]',
+          citations_check TEXT NOT NULL DEFAULT 'null',
+          memory TEXT NOT NULL DEFAULT 'null',
+          trace_id TEXT NOT NULL DEFAULT '',
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_runs_thread ON agent_runs(thread_id, seq);
+        CREATE TABLE IF NOT EXISTS agent_spans (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          trace_id TEXT NOT NULL,
+          node TEXT NOT NULL DEFAULT '',
+          kind TEXT NOT NULL,
+          name TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'running',
+          started_at INTEGER NOT NULL DEFAULT 0,
+          ended_at INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          tokens_in INTEGER NOT NULL DEFAULT 0,
+          tokens_out INTEGER NOT NULL DEFAULT 0,
+          detail TEXT NOT NULL DEFAULT '{}',
+          prev_hash TEXT NOT NULL DEFAULT '',
+          hash TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_spans_trace ON agent_spans(trace_id, seq);
+        CREATE INDEX IF NOT EXISTS agent_spans_run ON agent_spans(run_id, seq);
+        CREATE TABLE IF NOT EXISTS agent_memories (
+          id TEXT PRIMARY KEY,
+          namespace TEXT NOT NULL,
+          key TEXT NOT NULL DEFAULT '',
+          content TEXT NOT NULL,
+          tags TEXT NOT NULL DEFAULT '[]',
+          source TEXT NOT NULL DEFAULT 'manual',
+          source_run_id TEXT NOT NULL DEFAULT '',
+          importance REAL NOT NULL DEFAULT 0.5,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          last_accessed_at INTEGER NOT NULL DEFAULT 0,
+          access_count INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS agent_memories_ns ON agent_memories(namespace, updated_at);
       `);
       this.putRecord = this.db.prepare('INSERT INTO records VALUES (?, ?, ?) ON CONFLICT(namespace, key) DO UPDATE SET payload=excluded.payload');
       this.deleteRecord = this.db.prepare('DELETE FROM records WHERE namespace=? AND key=?');
@@ -192,6 +293,28 @@ export class SqliteStorage {
     return row ? JSON.parse(row.payload) : null;
   }
 
+  readEmbeddingConfig() {
+    return this.readRecords('embeddings.config').state || null;
+  }
+
+  writeEmbeddingConfig(config) {
+    this.transaction(() => this.syncRecords('embeddings.config', { state: config }));
+  }
+
+  // 向量化索引用：本地库全部论文的标题与摘要
+  listPapersForEmbedding() {
+    return this.db.prepare('SELECT id, title, abstract FROM papers').all();
+  }
+
+  readPaperPayloads(ids) {
+    const list = [...new Set((ids || []).filter(Boolean))];
+    if (!list.length) return [];
+    const marks = list.map(() => '?').join(',');
+    return this.db.prepare(`SELECT payload FROM papers WHERE id IN (${marks})`).all(...list).map((row) => {
+      try { return JSON.parse(row.payload); } catch { return null; }
+    }).filter(Boolean);
+  }
+
   searchResearchPapers(query, limit = 12) {
     const terms = [...new Set(tokenize(query))].slice(0, 24);
     if (!terms.length) return [];
@@ -274,7 +397,8 @@ export class SqliteStorage {
 }
 
 export function openStorage(dataDir) {
-  const file = path.join(path.resolve(dataDir), 'papertok.sqlite');
+  fs.mkdirSync(path.resolve(dataDir), { recursive: true });
+  const file = resolveDatabaseFile(dataDir);
   if (current?.file === file && !current.closed) return current;
   current?.close();
   current = null;
